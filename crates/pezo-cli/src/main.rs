@@ -10,13 +10,14 @@ use pezo_core::config::PezoConfig;
 use pezo_core::mcp_catalog::CatalogSearchQuery;
 use pezo_core::safety::ApprovalPolicy;
 use pezo_core::voice::{SttRequest, TtsRequest};
+use pezo_core::web::WebFetchRequest;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
     name = "pezo",
     version,
-    about = "Pezo v0.2 — Autonomous AI agent core (SQLite neural memory, 1000+ MCP sandboxes, bilingual voice)"
+    about = "Pezo v0.2 — Autonomous AI agent core (SQLite neural memory, 1000+ MCP sandboxes, bilingual voice, web reader, Telegram)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,9 +48,9 @@ enum Commands {
         #[arg(long)]
         no_interactive: bool,
     },
-    /// Show brain statistics, portable state, MCP catalog/sandboxes, voice, and LLM providers
+    /// Show brain statistics, portable state, MCP catalog/sandboxes, voice, web, Telegram, and LLM providers
     Status,
-    /// Verify .env configuration, workspace path, SQLite brain, MCP isolation, voice, and LLM providers
+    /// Verify .env configuration, workspace path, SQLite brain, MCP isolation, voice, web, Telegram, and LLM providers
     Doctor,
     /// Manage neural memory nodes, weighted synapses, and Spreading Activation recall
     Memory {
@@ -70,6 +71,16 @@ enum Commands {
     Voice {
         #[command(subcommand)]
         action: VoiceAction,
+    },
+    /// Obscura + lightweight HTML-to-Markdown web fetcher
+    Web {
+        #[command(subcommand)]
+        action: WebAction,
+    },
+    /// Telegram Bot notifications, Safety Gate approvals, and next-task proposals
+    Telegram {
+        #[command(subcommand)]
+        action: TelegramAction,
     },
 }
 
@@ -141,7 +152,7 @@ enum McpAction {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Toggle an MCP ON or OFF inside its isolated sandbox (note: CLI process exits after toggle)
+    /// Toggle an MCP ON or OFF inside its isolated sandbox
     Toggle {
         id: String,
         #[arg(long)]
@@ -171,6 +182,36 @@ enum VoiceAction {
         #[arg(long)]
         language: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum WebAction {
+    /// Show Obscura and HTML-to-Markdown fetcher status
+    Status,
+    /// Fetch a web page and convert it to clean Markdown
+    Fetch {
+        url: String,
+        /// Use Obscura headless Rust browser if installed
+        #[arg(long)]
+        render_js: bool,
+        #[arg(long)]
+        max_chars: Option<usize>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TelegramAction {
+    /// Show Telegram Bot configuration status
+    Status,
+    /// Send a test message to TELEGRAM_CHAT_ID
+    Send { message: String },
+    /// Poll Telegram updates once (approvals, next-task proposals, /status, /run)
+    Poll {
+        #[arg(long, default_value_t = 5)]
+        timeout: u64,
+    },
+    /// Continuously listen for Telegram approvals and commands (Ctrl+C to stop)
+    Listen,
 }
 
 fn interactive_policy() -> ApprovalPolicy {
@@ -257,6 +298,8 @@ async fn main() -> Result<()> {
                         "bwrap_available": runtime.mcp.bwrap_available(),
                     },
                     "voice": runtime.voice.status(),
+                    "web": runtime.web.status(),
+                    "telegram": runtime.telegram.status(),
                 }))?
             );
         }
@@ -267,6 +310,8 @@ async fn main() -> Result<()> {
             let mcp_total = runtime.mcp.catalog().total_count()?;
             let mcp_enabled = runtime.mcp.catalog().enabled_count()?;
             let voice = runtime.voice.status();
+            let web = runtime.web.status();
+            let tg = runtime.telegram.status();
             let sandbox_mode = if runtime.mcp.bwrap_available() {
                 "bubblewrap (Linux namespaces + scrubbed env)"
             } else {
@@ -287,6 +332,22 @@ async fn main() -> Result<()> {
             println!(
                 "  MCP Catalog  : {} cached servers ({} enabled) | Sandbox: {}",
                 mcp_total, mcp_enabled, sandbox_mode
+            );
+            println!(
+                "  Web Fetcher  : HTML-to-Markdown READY (SSRF guard ON) | Obscura: {}",
+                if web.obscura_available {
+                    web.obscura_bin.as_deref().unwrap_or("READY")
+                } else {
+                    "not installed (native HTTP-to-Markdown fallback active)"
+                }
+            );
+            println!(
+                "  Telegram Bot : {}",
+                if tg.configured {
+                    "CONFIGURED (notifications, approvals & next-task proposals READY)"
+                } else {
+                    "not configured (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)"
+                }
             );
             println!(
                 "  Voice TTS    : Edge Neural ({}) -> Gemini TTS ({})",
@@ -466,6 +527,71 @@ async fn main() -> Result<()> {
                     })
                     .await?;
                 println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+        },
+        Commands::Web { action } => match action {
+            WebAction::Status => {
+                println!("{}", serde_json::to_string_pretty(&runtime.web.status())?);
+            }
+            WebAction::Fetch {
+                url,
+                render_js,
+                max_chars,
+            } => {
+                let res = runtime
+                    .web
+                    .fetch(&WebFetchRequest {
+                        url,
+                        render_js,
+                        max_chars,
+                    })
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+        },
+        Commands::Telegram { action } => match action {
+            TelegramAction::Status => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&runtime.telegram.status())?
+                );
+            }
+            TelegramAction::Send { message } => {
+                let res = runtime.telegram.send_message(&message, None).await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+            TelegramAction::Poll { timeout } => {
+                let res = runtime
+                    .telegram
+                    .poll_updates(&runtime.engine, None, timeout)
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+            TelegramAction::Listen => {
+                println!("Listening for Telegram approvals & commands (Ctrl+C to stop)...");
+                let mut offset = None;
+                loop {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {
+                            println!("Stopping Telegram listener.");
+                            break;
+                        }
+                        res = runtime.telegram.poll_updates(&runtime.engine, offset, 25) => {
+                            match res {
+                                Ok(summary) => {
+                                    offset = summary.next_offset;
+                                    if !summary.actions.is_empty() {
+                                        println!("{}", serde_json::to_string(&summary)?);
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("Telegram poll error: {err}");
+                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
     }

@@ -63,6 +63,23 @@ impl VoiceConfig {
     }
 }
 
+/// Configuration for the Obscura + HTML-to-Markdown web fetcher.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebConfig {
+    pub obscura_bin: Option<String>,
+    pub timeout_secs: u64,
+}
+
+/// Configuration for Telegram Bot notifications, approvals, and next-task proposals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelegramConfig {
+    #[serde(skip_serializing)]
+    pub bot_token: Option<String>,
+    pub chat_id: Option<String>,
+    pub api_base_url: String,
+    pub timeout_secs: u64,
+}
+
 /// Runtime configuration for `pezo-core`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PezoConfig {
@@ -74,6 +91,8 @@ pub struct PezoConfig {
     pub nvidia: ProviderConfig,
     pub mcp: McpConfig,
     pub voice: VoiceConfig,
+    pub web: WebConfig,
+    pub telegram: TelegramConfig,
     /// Optional request timeout in seconds for LLM calls.
     pub llm_timeout_secs: u64,
 }
@@ -152,6 +171,18 @@ impl PezoConfig {
             timeout_secs: env_u64("PEZO_VOICE_TIMEOUT_SECS", 45),
         };
 
+        let web = WebConfig {
+            obscura_bin: env_non_empty("PEZO_OBSCURA_BIN"),
+            timeout_secs: env_u64("PEZO_WEB_TIMEOUT_SECS", 20),
+        };
+
+        let telegram = TelegramConfig {
+            bot_token: env_non_empty("TELEGRAM_BOT_TOKEN"),
+            chat_id: env_non_empty("TELEGRAM_CHAT_ID"),
+            api_base_url: env_or("TELEGRAM_API_BASE_URL", "https://api.telegram.org"),
+            timeout_secs: env_u64("PEZO_TELEGRAM_TIMEOUT_SECS", 35),
+        };
+
         Ok(Self {
             bind_addr,
             db_path,
@@ -161,6 +192,8 @@ impl PezoConfig {
             nvidia,
             mcp,
             voice,
+            web,
+            telegram,
             llm_timeout_secs,
         })
     }
@@ -203,6 +236,16 @@ impl PezoConfig {
                 groq_base_url: "https://api.groq.com/openai/v1".to_string(),
                 groq_whisper_model: "whisper-large-v3-turbo".to_string(),
                 timeout_secs: 45,
+            },
+            web: WebConfig {
+                obscura_bin: None,
+                timeout_secs: 20,
+            },
+            telegram: TelegramConfig {
+                bot_token: None,
+                chat_id: None,
+                api_base_url: "https://api.telegram.org".to_string(),
+                timeout_secs: 35,
             },
             llm_timeout_secs: 60,
         }

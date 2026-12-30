@@ -1,10 +1,10 @@
-# PEZO — Personal Autonomous Agent (`v0.2` Core + MCP Sandboxes + Bilingual Voice)
+# PEZO — Personal Autonomous Agent (`v0.2` Complete)
 
 **Pezo** is a lightweight, self-learning autonomous AI agent built in **Rust**, designed for seamless continuity across **Laptop, Mobile (Android), and Cloud**.
 
 See the full architecture and roadmap in [`docs/Pezo_Agent_Blueprint.md`](docs/Pezo_Agent_Blueprint.md).
 
-## What's Included (`v0.1` + `v0.2`)
+## What's Included (`v0.1` + `v0.2` Complete)
 
 ### Phase 1 (`v0.1`) — Laptop Core (Rust)
 - **Clean Rust Workspace (`pezo-core` + `pezo-cli`)**
@@ -12,19 +12,22 @@ See the full architecture and roadmap in [`docs/Pezo_Agent_Blueprint.md`](docs/P
 - **Multi-LLM Router (Gemini API + NVIDIA NIM)** with `.env` configuration and automatic quota/error fallback.
 - **Workspace File/Shell Tools, Mandatory Safety Gate & Hard 3-Retry Loop** (`MAX_STEP_RETRIES = 3`).
 
-### Phase 2 (`v0.2`) — 1000+ MCP Catalog, Isolated Sandboxes & Bilingual Voice
+### Phase 2 (`v0.2`) — Autonomy, MCP Sandboxes, Bilingual Voice, Web & Telegram
 1. **1000+ MCP Settings Catalog (`mcp_catalog`)**
    - Syncs and caches 1000+ live servers from the official public MCP Registry (`https://registry.modelcontextprotocol.io/v0/servers`) into local SQLite alongside curated core entries (`canva`, `github`, `gdrive`, `filesystem`, `obscura`, `telegram`, `fetch`, `sqlite`, `memory`, `sequential-thinking`).
-   - Instant local search by keyword, category, and enabled state.
 2. **Per-MCP Isolated Sandbox Manager (`mcp_sandbox`)**
    - Instant chat-bar toggle (`POST /mcp/{id}/toggle`) to turn any MCP ON or OFF.
-   - **Strict Isolation (`stdio`):** Dedicated sandbox working directory, scrubbed environment (`env_clear()` with only scoped MCP vars — parent API keys never leak), Linux `bubblewrap` namespaces when installed (with optional `--unshare-net`), POSIX `rlimit` memory/FD caps, and per-call timeout.
-   - **Remote HTTP/SSE MCPs** (e.g., Canva) connect only while toggled ON.
-   - Toggling OFF immediately terminates the sandbox process (`SIGKILL` + wait/reap) and removes its tools from the active LLM Planner prompt.
-   - MCP tool calls pass through the mandatory **Safety Gate** and **3-retry cap**.
-3. **Lightweight Bilingual Voice Engine (Arabic + English, Zero Local Model Bloat)**
-   - **TTS (`POST /voice/tts`):** Native Rust streaming **Microsoft Edge Neural TTS** (default Egyptian Arabic neural voices `ar-EG-SalmaNeural` / `ar-EG-ShakirNeural` handling mixed Arabic/English naturally) with automatic fallback to **Gemini TTS** (WAV-wrapped).
-   - **STT (`POST /voice/stt`):** Accepts multipart audio upload or base64 JSON and transcribes Arabic + English code-switching via **Gemini API** with automatic fallback to **Groq Whisper** (`whisper-large-v3-turbo`).
+   - Dedicated sandbox working directory, scrubbed environment (`env_clear()`), Linux `bubblewrap` namespaces when installed, POSIX `rlimit` memory/FD caps, and instant `SIGKILL` + prompt tool removal on toggle OFF.
+3. **Lightweight Bilingual Voice Engine (`voice`)**
+   - **TTS (`POST /voice/tts`):** Native Rust streaming **Microsoft Edge Neural TTS** (`ar-EG-SalmaNeural` / `ar-EG-ShakirNeural`) with automatic fallback to **Gemini TTS**.
+   - **STT (`POST /voice/stt`):** Multipart or base64 JSON transcription via **Gemini API** with automatic fallback to **Groq Whisper** (`whisper-large-v3-turbo`).
+4. **Obscura + Lightweight HTML-to-Markdown Web Fetcher (`web`)**
+   - Zero-Chromium pure-Rust HTTP -> HTML-to-Markdown reader with SSRF protection and optional **Obscura** headless Rust browser dispatch (`render_js: true`).
+   - Exposed to the Planner as `web_fetch`, via HTTP (`POST /web/fetch`), and CLI (`pezo web fetch <url>`).
+5. **Telegram Bot (`telegram`)**
+   - Sends concise task completion reports + **Next Task Proposals** with interactive inline buttons (`Approve Next Task` / `Skip`).
+   - Sends **Safety Gate** approval prompts with inline `Approve & Resume` / `Reject` buttons.
+   - Long-polling support (`pezo telegram listen` / `POST /telegram/poll`) restricted strictly to `TELEGRAM_CHAT_ID`.
 
 ## Quick Start
 
@@ -32,9 +35,11 @@ See the full architecture and roadmap in [`docs/Pezo_Agent_Blueprint.md`](docs/P
 cp .env.example .env
 cargo run -p pezo-cli -- doctor
 
-# Sync 1000+ MCP servers into local SQLite cache
+# Sync 1000+ MCP servers
 cargo run -p pezo-cli -- mcp sync --limit 1200
-cargo run -p pezo-cli -- mcp search "canva"
+
+# Fetch a webpage as Markdown
+cargo run -p pezo-cli -- web fetch https://example.com
 
 # Start localhost HTTP API (127.0.0.1:7420)
 cargo run -p pezo-cli -- serve
@@ -44,22 +49,18 @@ cargo run -p pezo-cli -- serve
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Engine health, brain stats, MCP catalog/sandbox summary, voice status, LLM providers |
+| `GET` | `/health` | Engine health, brain stats, MCP, voice, web, Telegram, and LLM status |
 | `GET` | `/api/v1/state` | Current portable `state.json` snapshot |
-| `POST` | `/api/v1/tasks` | Create & run a task (`{"goal": "..."}`) |
-| `GET` | `/api/v1/tasks/{id}` | Inspect task and checkpoints |
+| `POST` / `GET` | `/api/v1/tasks` | Run or list autonomous tasks |
 | `POST` | `/api/v1/tasks/{id}/resume` | Resume from last saved checkpoint |
 | `GET` / `POST` | `/api/v1/approvals` / `/{id}` | Inspect and approve/reject Safety Gate actions |
 | `GET` / `POST` | `/api/v1/memory/*` | Nodes, weighted synapses, Spreading Activation recall |
-| `GET` | `/mcp/catalog` | Search cached 1000+ MCP catalog (`?q=&category=&enabled_only=&limit=&offset=`) |
-| `POST` | `/mcp/catalog/sync` | Sync latest 1000+ entries from official MCP Registry |
-| `POST` | `/mcp/{id}/toggle` | Toggle MCP ON (spawn isolated sandbox) or OFF (kill sandbox & strip prompt tools) |
-| `PATCH` | `/mcp/{id}/config` | Save scoped env vars, args, or network policy for a specific MCP |
-| `GET` | `/mcp/active` | List currently running isolated MCP sandboxes, PIDs, and active tools |
-| `POST` | `/mcp/{id}/call` | Invoke an active MCP tool (enforced by Safety Gate) |
-| `GET` | `/voice/status` | Check Edge Neural TTS, Gemini TTS/STT, and Groq Whisper availability |
-| `POST` | `/voice/tts` | Stream Arabic+English audio (`ar-EG-SalmaNeural` / `ar-EG-ShakirNeural` -> Gemini TTS fallback) |
-| `POST` | `/voice/stt` | Transcribe Arabic+English audio (multipart or base64 JSON; Gemini -> Groq Whisper fallback) |
+| `GET` / `POST` | `/mcp/catalog` / `/mcp/catalog/sync` | Search or sync 1000+ MCP servers |
+| `POST` | `/mcp/{id}/toggle` | Toggle MCP ON (spawn sandbox) or OFF (kill sandbox & strip prompt tools) |
+| `PATCH` / `POST` | `/mcp/{id}/config` / `/mcp/{id}/call` | Configure scoped MCP env or invoke an active tool (Safety Gate enforced) |
+| `GET` / `POST` | `/voice/status` / `/voice/tts` / `/voice/stt` | Bilingual Arabic+English TTS & STT |
+| `GET` / `POST` | `/web/status` / `/web/fetch` | Obscura / HTML-to-Markdown web fetcher |
+| `GET` / `POST` | `/telegram/status` / `/telegram/notify` / `/telegram/poll` | Telegram notifications, approvals & next-task polling |
 
 ## Testing
 

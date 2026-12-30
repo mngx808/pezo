@@ -95,10 +95,11 @@ impl SafetyGate {
         match call {
             ToolCall::ReadFile { .. }
             | ToolCall::ListDir { .. }
-            | ToolCall::SearchFiles { .. } => SafetyAssessment {
+            | ToolCall::SearchFiles { .. }
+            | ToolCall::WebFetch { .. } => SafetyAssessment {
                 risk: RiskLevel::Safe,
                 requires_approval: false,
-                reason: "Read-only workspace inspection is auto-approved".to_string(),
+                reason: "Read-only inspection/fetch is auto-approved (SSRF & workspace boundaries enforced)".to_string(),
             },
             ToolCall::WriteFile { path, .. } => SafetyAssessment {
                 risk: RiskLevel::Moderate,

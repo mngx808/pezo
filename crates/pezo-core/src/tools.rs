@@ -43,6 +43,11 @@ pub enum ToolCall {
         #[serde(default)]
         arguments: Value,
     },
+    WebFetch {
+        url: String,
+        #[serde(default)]
+        render_js: bool,
+    },
 }
 
 fn default_dot() -> String {
@@ -63,6 +68,7 @@ impl ToolCall {
             ToolCall::SearchFiles { .. } => "search_files",
             ToolCall::RunShell { .. } => "run_shell",
             ToolCall::McpCall { .. } => "mcp_call",
+            ToolCall::WebFetch { .. } => "web_fetch",
         }
     }
 
@@ -160,6 +166,9 @@ impl ToolExecutor {
                 ..
             } => Err(PezoError::Mcp(format!(
                 "MCP tool '{server_id}/{tool_name}' must be dispatched through AgentEngine/McpSandboxManager"
+            ))),
+            ToolCall::WebFetch { url, .. } => Err(PezoError::Tool(format!(
+                "WebFetch for '{url}' must be dispatched through AgentEngine/WebFetcher"
             ))),
         }
     }

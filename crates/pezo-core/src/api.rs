@@ -20,8 +20,10 @@ use crate::error::PezoError;
 use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
+use crate::telegram::TelegramBot;
 use crate::tools::ToolCall;
 use crate::voice::{SttRequest, TtsRequest, VoiceEngine};
+use crate::web::{WebFetchRequest, WebFetcher};
 use crate::PezoRuntime;
 
 #[derive(Clone)]
@@ -29,6 +31,8 @@ pub struct AppState {
     pub engine: Arc<AgentEngine>,
     pub mcp: Arc<McpSandboxManager>,
     pub voice: Arc<VoiceEngine>,
+    pub web: Arc<WebFetcher>,
+    pub telegram: Arc<TelegramBot>,
     pub mcp_sync_limit: usize,
 }
 
@@ -38,12 +42,14 @@ pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
         engine: runtime.engine.clone(),
         mcp: runtime.mcp.clone(),
         voice: runtime.voice.clone(),
+        web: runtime.web.clone(),
+        telegram: runtime.telegram.clone(),
         mcp_sync_limit: runtime.config.mcp.sync_limit,
     };
     build_router_with_state(state)
 }
 
-/// Builds the router when constructed with explicit engine, MCP manager, and voice engine.
+/// Builds the router when constructed with explicit state dependencies.
 pub fn build_router_with_state(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -59,7 +65,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/tools/execute", post(execute_tool))
         // ---------------------------------------------------------------------
         // v0.2 Module 1 & 2: 1000+ MCP Settings Catalog + Isolated Sandbox Manager
-        // Exposed both at `/mcp/...` and `/api/v1/mcp/...` for convenience.
         // ---------------------------------------------------------------------
         .route("/mcp/catalog", get(search_mcp_catalog))
         .route("/api/v1/mcp/catalog", get(search_mcp_catalog))
@@ -79,7 +84,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/mcp/{id}/call", post(call_mcp_tool))
         // ---------------------------------------------------------------------
         // v0.2 Module 3: Lightweight Bilingual Voice Engine (Arabic + English)
-        // Exposed both at `/voice/...` and `/api/v1/voice/...`.
         // ---------------------------------------------------------------------
         .route("/voice/status", get(voice_status))
         .route("/api/v1/voice/status", get(voice_status))
@@ -87,6 +91,19 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/voice/tts", post(voice_tts))
         .route("/voice/stt", post(voice_stt))
         .route("/api/v1/voice/stt", post(voice_stt))
+        // ---------------------------------------------------------------------
+        // v0.2 Module 4 & 5: Obscura/HTML-to-Markdown Web Fetcher + Telegram Bot
+        // ---------------------------------------------------------------------
+        .route("/web/status", get(web_status))
+        .route("/api/v1/web/status", get(web_status))
+        .route("/web/fetch", post(web_fetch))
+        .route("/api/v1/web/fetch", post(web_fetch))
+        .route("/telegram/status", get(telegram_status))
+        .route("/api/v1/telegram/status", get(telegram_status))
+        .route("/telegram/notify", post(telegram_notify))
+        .route("/api/v1/telegram/notify", post(telegram_notify))
+        .route("/telegram/poll", post(telegram_poll))
+        .route("/api/v1/telegram/poll", post(telegram_poll))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -200,6 +217,8 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
             "bwrap_available": state.mcp.bwrap_available(),
         },
         "voice": state.voice.status(),
+        "web": state.web.status(),
+        "telegram": state.telegram.status(),
     })))
 }
 
@@ -767,6 +786,58 @@ async fn voice_stt(
     Ok(Json(serde_json::to_value(result).unwrap_or_default()))
 }
 
+// =============================================================================
+// Obscura / HTML-to-Markdown Web Fetcher & Telegram Bot Endpoints
+// =============================================================================
+
+async fn web_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.web.status()).unwrap_or_default())
+}
+
+async fn web_fetch(
+    State(state): State<AppState>,
+    Json(body): Json<WebFetchRequest>,
+) -> ApiResult<Json<Value>> {
+    let result = state.web.fetch(&body).await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+async fn telegram_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.telegram.status()).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct TelegramNotifyBody {
+    message: String,
+}
+
+async fn telegram_notify(
+    State(state): State<AppState>,
+    Json(body): Json<TelegramNotifyBody>,
+) -> ApiResult<Json<Value>> {
+    let res = state.telegram.send_message(&body.message, None).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct TelegramPollBody {
+    offset: Option<i64>,
+    #[serde(default)]
+    timeout_secs: u64,
+}
+
+async fn telegram_poll(
+    State(state): State<AppState>,
+    body: Option<Json<TelegramPollBody>>,
+) -> ApiResult<Json<Value>> {
+    let p = body.map(|b| b.0).unwrap_or_default();
+    let res = state
+        .telegram
+        .poll_updates(&state.engine, p.offset, p.timeout_secs)
+        .await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,6 +883,8 @@ mod tests {
         let catalog = McpCatalog::open(&cfg.db_path, cfg.mcp.registry_url.clone()).unwrap();
         let mcp = Arc::new(McpSandboxManager::new(catalog, &cfg.mcp));
         let voice = Arc::new(VoiceEngine::from_config(&cfg).unwrap());
+        let web = Arc::new(WebFetcher::from_config(&cfg.web).unwrap());
+        let telegram = Arc::new(TelegramBot::from_config(&cfg.telegram).unwrap());
         let engine = Arc::new(
             AgentEngine::new(
                 Brain::open(&cfg.db_path).unwrap(),
@@ -820,12 +893,16 @@ mod tests {
                 ToolExecutor::new(dir.path().to_path_buf()),
                 SafetyGate::default(),
             )
-            .with_mcp(mcp.clone()),
+            .with_mcp(mcp.clone())
+            .with_web(web.clone())
+            .with_telegram(telegram.clone()),
         );
         let app = build_router_with_state(AppState {
             engine,
             mcp,
             voice,
+            web,
+            telegram,
             mcp_sync_limit: 100,
         });
 
