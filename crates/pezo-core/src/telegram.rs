@@ -61,49 +61,60 @@ impl TelegramBot {
         })
     }
 
-    pub fn is_configured(&self) -> bool {
+    fn resolve_bot_token(&self) -> Option<String> {
         self.bot_token
             .as_deref()
-            .map(|t| !t.trim().is_empty())
-            .unwrap_or(false)
-            && self
-                .chat_id
-                .as_deref()
-                .map(|c| !c.trim().is_empty())
-                .unwrap_or(false)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("TELEGRAM_BOT_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    fn resolve_chat_id(&self) -> Option<String> {
+        self.chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("TELEGRAM_CHAT_ID")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.resolve_bot_token().is_some() && self.resolve_chat_id().is_some()
     }
 
     pub fn status(&self) -> TelegramStatus {
         TelegramStatus {
             configured: self.is_configured(),
-            chat_id_configured: self
-                .chat_id
-                .as_deref()
-                .map(|c| !c.trim().is_empty())
-                .unwrap_or(false),
+            chat_id_configured: self.resolve_chat_id().is_some(),
             api_base_url: self.api_base_url.clone(),
         }
     }
 
     fn endpoint(&self, method: &str) -> Result<String> {
-        let token = self
-            .bot_token
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| {
-                PezoError::Config("TELEGRAM_BOT_TOKEN is not configured in .env".into())
-            })?;
+        let token = self.resolve_bot_token().ok_or_else(|| {
+            PezoError::Config("TELEGRAM_BOT_TOKEN is not configured in .env".into())
+        })?;
         Ok(format!(
             "{}/bot{token}/{method}",
             self.api_base_url.trim_end_matches('/')
         ))
     }
 
-    fn target_chat_id(&self) -> Result<&str> {
-        self.chat_id
-            .as_deref()
-            .filter(|c| !c.trim().is_empty())
-            .ok_or_else(|| PezoError::Config("TELEGRAM_CHAT_ID is not configured in .env".into()))
+    fn target_chat_id(&self) -> Result<String> {
+        self.resolve_chat_id().ok_or_else(|| {
+            PezoError::Config("TELEGRAM_CHAT_ID is not configured in .env".into())
+        })
     }
 
     /// Sends a message with optional inline keyboard buttons to the configured Telegram chat.

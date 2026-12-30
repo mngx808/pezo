@@ -155,13 +155,32 @@ impl MultiLlmRouter {
         }
     }
 
+    fn resolve_provider_key(&self, kind: ProviderKind, cfg: &ProviderConfig) -> Option<String> {
+        cfg.api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let env_name = match kind {
+                    ProviderKind::Gemini => "GEMINI_API_KEY",
+                    ProviderKind::NvidiaNim => "NVIDIA_API_KEY",
+                    ProviderKind::Mock => return None,
+                };
+                std::env::var(env_name)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
     async fn call_provider(
         &self,
         kind: ProviderKind,
         cfg: &ProviderConfig,
         request: &LlmRequest,
     ) -> Result<(String, String)> {
-        let api_key = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()).ok_or_else(|| {
+        let api_key = self.resolve_provider_key(kind, cfg).ok_or_else(|| {
             PezoError::Llm(format!("{kind} API key is not configured in .env"))
         })?;
 
@@ -181,7 +200,7 @@ impl MultiLlmRouter {
         let resp = self
             .http
             .post(&url)
-            .bearer_auth(api_key)
+            .bearer_auth(&api_key)
             .json(&body)
             .send()
             .await
@@ -225,7 +244,7 @@ impl LlmClient for MultiLlmRouter {
         let mut errors = Vec::new();
 
         for (idx, (kind, cfg)) in candidates.iter().enumerate() {
-            if !cfg.is_configured() {
+            if self.resolve_provider_key(*kind, cfg).is_none() {
                 errors.push(format!("{kind}: not configured"));
                 continue;
             }
@@ -260,14 +279,18 @@ impl LlmClient for MultiLlmRouter {
         vec![
             ProviderStatus {
                 provider: ProviderKind::Gemini,
-                configured: self.gemini.is_configured(),
+                configured: self
+                    .resolve_provider_key(ProviderKind::Gemini, &self.gemini)
+                    .is_some(),
                 base_url: self.gemini.base_url.clone(),
                 planner_model: self.gemini.planner_model.clone(),
                 coder_model: self.gemini.coder_model.clone(),
             },
             ProviderStatus {
                 provider: ProviderKind::NvidiaNim,
-                configured: self.nvidia.is_configured(),
+                configured: self
+                    .resolve_provider_key(ProviderKind::NvidiaNim, &self.nvidia)
+                    .is_some(),
                 base_url: self.nvidia.base_url.clone(),
                 planner_model: self.nvidia.planner_model.clone(),
                 coder_model: self.nvidia.coder_model.clone(),

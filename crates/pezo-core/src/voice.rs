@@ -139,20 +139,40 @@ impl VoiceEngine {
         })
     }
 
+    fn resolve_gemini_key(&self) -> Option<String> {
+        self.gemini_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("GEMINI_API_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    fn resolve_groq_key(&self) -> Option<String> {
+        self.groq_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("GROQ_API_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
     pub fn status(&self) -> VoiceStatus {
         VoiceStatus {
             default_tts_voice: self.default_tts_voice.clone(),
             edge_neural_enabled: true,
-            gemini_voice_configured: self
-                .gemini_api_key
-                .as_deref()
-                .map(|k| !k.trim().is_empty())
-                .unwrap_or(false),
-            groq_whisper_configured: self
-                .groq_api_key
-                .as_deref()
-                .map(|k| !k.trim().is_empty())
-                .unwrap_or(false),
+            gemini_voice_configured: self.resolve_gemini_key().is_some(),
+            groq_whisper_configured: self.resolve_groq_key().is_some(),
             supported_default_voices: vec![
                 DEFAULT_AR_EG_FEMALE_VOICE.to_string(),
                 DEFAULT_AR_EG_MALE_VOICE.to_string(),
@@ -218,7 +238,7 @@ impl VoiceEngine {
         let mut errors = Vec::new();
 
         // Primary: Gemini API multimodal audio transcription
-        if self.gemini_api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false) {
+        if self.resolve_gemini_key().is_some() {
             match self.transcribe_gemini(req).await {
                 Ok(text) => {
                     return Ok(SttResult {
@@ -238,7 +258,7 @@ impl VoiceEngine {
         }
 
         // Fallback: Groq Whisper (`whisper-large-v3-turbo`)
-        if self.groq_api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false) {
+        if self.resolve_groq_key().is_some() {
             match self.transcribe_groq_whisper(req).await {
                 Ok(text) => {
                     return Ok(SttResult {
@@ -376,9 +396,7 @@ impl VoiceEngine {
 
     async fn synthesize_gemini_tts(&self, text: &str) -> Result<(Vec<u8>, String)> {
         let api_key = self
-            .gemini_api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
+            .resolve_gemini_key()
             .ok_or_else(|| PezoError::Voice("GEMINI_API_KEY not configured for TTS fallback".into()))?;
 
         let url = format!(
@@ -404,7 +422,7 @@ impl VoiceEngine {
         let resp = self
             .http
             .post(&url)
-            .header("x-goog-api-key", api_key)
+            .header("x-goog-api-key", &api_key)
             .json(&body)
             .send()
             .await
@@ -447,9 +465,7 @@ impl VoiceEngine {
 
     async fn transcribe_gemini(&self, req: &SttRequest) -> Result<String> {
         let api_key = self
-            .gemini_api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
+            .resolve_gemini_key()
             .ok_or_else(|| PezoError::Voice("GEMINI_API_KEY not configured".into()))?;
 
         let url = format!(
@@ -481,7 +497,7 @@ impl VoiceEngine {
         let resp = self
             .http
             .post(&url)
-            .header("x-goog-api-key", api_key)
+            .header("x-goog-api-key", &api_key)
             .json(&body)
             .send()
             .await
@@ -511,9 +527,7 @@ impl VoiceEngine {
 
     async fn transcribe_groq_whisper(&self, req: &SttRequest) -> Result<String> {
         let api_key = self
-            .groq_api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
+            .resolve_groq_key()
             .ok_or_else(|| PezoError::Voice("GROQ_API_KEY not configured".into()))?;
 
         let url = format!("{}/audio/transcriptions", self.groq_base_url.trim_end_matches('/'));
