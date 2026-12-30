@@ -1,0 +1,2057 @@
+{
+  "schema_version": 2,
+  "registry": "pezo-curated-100",
+  "updated_at": "2026-12-30T00:00:00Z",
+  "count": 100,
+  "servers": [
+    {
+      "id": "canva",
+      "title": "Canva",
+      "description": "Create presentations, social posts, banners, and brand assets via Canva's official remote MCP.",
+      "category": "design",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.canva.com/mcp",
+      "icon": "design",
+      "accent_color": "#00C4CC",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "CANVA_ACCESS_TOKEN",
+          "description": "Canva OAuth Bearer token",
+          "is_required": false,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "figma",
+      "title": "Figma",
+      "description": "Inspect Figma frames, design tokens, components, and export layout specs directly.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "figma-developer-mcp"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#A259FF",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "FIGMA_API_KEY",
+          "description": "Figma Personal Access Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "miro",
+      "title": "Miro Boards",
+      "description": "Read and create sticky notes, flowcharts, and mind maps on Miro whiteboards.",
+      "category": "design",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.miro.com/mcp",
+      "icon": "design",
+      "accent_color": "#FFD02F",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "excalidraw",
+      "title": "Excalidraw",
+      "description": "Generate clean hand-drawn architecture diagrams and system sketches locally.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "excalidraw-mcp"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#6965DB",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "mermaid",
+      "title": "Mermaid Diagrams",
+      "description": "Render flowcharts, sequence diagrams, and ERDs to SVG or PNG locally.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-mermaid"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#FF3670",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "blender",
+      "title": "Blender 3D",
+      "description": "Control Blender scenes, meshes, lighting, and renders through Python IPC.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "blender-mcp"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#EA7600",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "svg-tools",
+      "title": "SVG Optimizer",
+      "description": "Clean, optimize, and convert SVG icons and vector assets locally.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "svg-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#FFB13B",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "unsplash",
+      "title": "Unsplash Photos",
+      "description": "Search high-resolution royalty-free stock photography with attribution.",
+      "category": "design",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "unsplash-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "design",
+      "accent_color": "#111827",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "UNSPLASH_ACCESS_KEY",
+          "description": "Unsplash API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "github",
+      "title": "GitHub",
+      "description": "Manage repositories, pull requests, issues, code search, and GitHub Actions.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#8B5CF6",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "GITHUB_PERSONAL_ACCESS_TOKEN",
+          "description": "GitHub PAT",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "git-local",
+      "title": "Git Local",
+      "description": "Inspect diffs, commit history, branches, and blame inside local repositories.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-git"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#F05032",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gitlab",
+      "title": "GitLab",
+      "description": "Browse GitLab repos, merge requests, pipelines, and issue boards.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-gitlab"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#FC6D26",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "GITLAB_PERSONAL_ACCESS_TOKEN",
+          "description": "GitLab PAT",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "bitbucket",
+      "title": "Bitbucket",
+      "description": "Inspect Bitbucket repositories, pull requests, and CI build statuses.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "bitbucket-mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#2684FF",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "BITBUCKET_TOKEN",
+          "description": "Bitbucket App Password",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "context7",
+      "title": "Context7 Docs",
+      "description": "Fetch up-to-date, version-specific documentation and code examples for any library.",
+      "category": "developer",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.context7.com/mcp",
+      "icon": "code",
+      "accent_color": "#10B981",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "docker",
+      "title": "Docker",
+      "description": "List containers, inspect logs, manage images, and debug compose stacks.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "docker-mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#2496ED",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "kubernetes",
+      "title": "Kubernetes",
+      "description": "Inspect pods, deployments, logs, and cluster events via local kubeconfig.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-server-kubernetes"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#326CE5",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "terraform",
+      "title": "Terraform",
+      "description": "Search registry providers, validate plans, and inspect IaC modules.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "terraform-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#7B42BC",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "cloudflare",
+      "title": "Cloudflare",
+      "description": "Manage Workers, KV, R2 buckets, D1 databases, and DNS zones.",
+      "category": "developer",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://bindings.mcp.cloudflare.com/mcp",
+      "icon": "code",
+      "accent_color": "#F38020",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "vercel",
+      "title": "Vercel",
+      "description": "Inspect deployments, build logs, domains, and environment variables.",
+      "category": "developer",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.vercel.com",
+      "icon": "code",
+      "accent_color": "#E2E8F0",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "netlify",
+      "title": "Netlify",
+      "description": "Deploy static sites, inspect serverless functions, and check build status.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@netlify/mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#00C7B7",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "NETLIFY_AUTH_TOKEN",
+          "description": "Netlify PAT",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "aws",
+      "title": "AWS Cloud",
+      "description": "Query AWS documentation, CloudWatch logs, Lambda, and IAM diagnostics.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "awslabs.core-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#FF9900",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gcp",
+      "title": "Google Cloud",
+      "description": "Inspect Cloud Run services, logs, Firestore, and GCP projects.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@google-cloud/mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#4285F4",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "azure",
+      "title": "Microsoft Azure",
+      "description": "Query Azure resources, App Service logs, and storage accounts.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@azure/mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#0078D4",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentry",
+      "title": "Sentry",
+      "description": "Inspect production crash traces, stack frames, and release regressions.",
+      "category": "developer",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.sentry.dev/mcp",
+      "icon": "code",
+      "accent_color": "#362D59",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "datadog",
+      "title": "Datadog",
+      "description": "Query APM metrics, monitors, incidents, and service logs.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "datadog-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#632CA6",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "DD_API_KEY",
+          "description": "Datadog API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "grafana",
+      "title": "Grafana",
+      "description": "Search dashboards, inspect alert rules, and query Loki/Prometheus panels.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-grafana"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#F46800",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "GRAFANA_API_KEY",
+          "description": "Grafana Service Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "semgrep",
+      "title": "Semgrep Security",
+      "description": "Run static security analysis and vulnerability scans across codebases.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "semgrep-mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#2EC4B6",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "snyk",
+      "title": "Snyk Security",
+      "description": "Scan dependencies and containers for known CVEs and license issues.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "snyk-mcp"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#4C4A73",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "SNYK_TOKEN",
+          "description": "Snyk API Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "postman",
+      "title": "Postman APIs",
+      "description": "Explore Postman collections, OpenAPI specs, and test API endpoints.",
+      "category": "developer",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "postman-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "code",
+      "accent_color": "#FF6C37",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "POSTMAN_API_KEY",
+          "description": "Postman API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "filesystem",
+      "title": "Filesystem (Sandboxed)",
+      "description": "Read, search, and manage files safely inside a sandboxed directory.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "."
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#F59E0B",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gdrive",
+      "title": "Google Drive",
+      "description": "Search, inspect, and read Docs, Sheets, Slides, and Drive folders.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-gdrive"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#34A853",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gdocs",
+      "title": "Google Docs",
+      "description": "Create, format, and summarize Google Docs documents.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "google-docs-mcp"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#4285F4",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gsheets",
+      "title": "Google Sheets",
+      "description": "Read ranges, write rows, and analyze spreadsheets in Google Sheets.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "google-sheets-mcp"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#0F9D58",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "obsidian",
+      "title": "Obsidian Vault",
+      "description": "Search notes, backlinks, tags, and export Pezo lessons into Obsidian Markdown.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-obsidian"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#7C3AED",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "dropbox",
+      "title": "Dropbox",
+      "description": "Browse folders, search documents, and retrieve shared links in Dropbox.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "dropbox-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#0061FF",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "DROPBOX_ACCESS_TOKEN",
+          "description": "Dropbox Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "onedrive",
+      "title": "OneDrive",
+      "description": "Search and access Microsoft OneDrive files and SharePoint libraries.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "onedrive-mcp"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#0078D4",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "s3",
+      "title": "Amazon S3",
+      "description": "List buckets, inspect object metadata, and read files from S3-compatible storage.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "aws-s3-mcp"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#E25444",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "pdf-reader",
+      "title": "PDF & OCR Reader",
+      "description": "Extract clean text, tables, and page metadata from local PDF documents.",
+      "category": "storage",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-pdf-reader"
+      ],
+      "remote_url": null,
+      "icon": "storage",
+      "accent_color": "#DC2626",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "obscura",
+      "title": "Obscura Web Browser",
+      "description": "Fast headless Rust browser MCP for DOM reading & web automation without Chromium.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "obscura-mcp",
+      "args": [],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#6366F1",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "fetch",
+      "title": "Web Fetch (Markdown)",
+      "description": "Lightweight HTTP fetcher converting web articles and docs into clean Markdown.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#0EA5E9",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "brave-search",
+      "title": "Brave Search",
+      "description": "Privacy-first web, news, and local search powered by Brave Search API.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#FB542B",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "BRAVE_API_KEY",
+          "description": "Brave Search API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "tavily",
+      "title": "Tavily AI Search",
+      "description": "Deep real-time research search optimized for autonomous AI agents.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "tavily-mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#3B82F6",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "TAVILY_API_KEY",
+          "description": "Tavily API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "exa",
+      "title": "Exa Neural Search",
+      "description": "Semantic web search for technical papers, startups, and code articles.",
+      "category": "web",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.exa.ai/mcp",
+      "icon": "web",
+      "accent_color": "#1D4ED8",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "EXA_API_KEY",
+          "description": "Exa API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "firecrawl",
+      "title": "Firecrawl Scraper",
+      "description": "Crawl multi-page sites and extract structured JSON/Markdown cleanly.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "firecrawl-mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#EA580C",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "FIRECRAWL_API_KEY",
+          "description": "Firecrawl API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "playwright",
+      "title": "Playwright Browser",
+      "description": "Full browser automation for complex JS web apps, forms, and screenshots.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#2EAD33",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "puppeteer",
+      "title": "Puppeteer Browser",
+      "description": "Headless Chrome automation for web scraping and UI testing.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-puppeteer"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#01D8A2",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "wikipedia",
+      "title": "Wikipedia",
+      "description": "Search and read encyclopedic articles in Arabic, English, and 300+ languages.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "wikipedia-mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#94A3B8",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "arxiv",
+      "title": "arXiv Papers",
+      "description": "Search, download, and summarize scientific preprints from arXiv.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "arxiv-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#B31B1B",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "pubmed",
+      "title": "PubMed Research",
+      "description": "Query biomedical literature and clinical abstracts from NCBI PubMed.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "pubmed-mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#2563EB",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "rss",
+      "title": "RSS & News Feeds",
+      "description": "Fetch and summarize RSS/Atom feeds and tech blogs automatically.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "rss-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#F97316",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "telegram",
+      "title": "Telegram Bot",
+      "description": "Send task notifications, Safety Gate approvals, and next-task proposals via Telegram.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "telegram-mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#26A5E4",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "TELEGRAM_BOT_TOKEN",
+          "description": "Telegram Bot Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gmail",
+      "title": "Gmail",
+      "description": "Search inbox threads, summarize emails, and draft replies safely.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "gmail-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#EA4335",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "slack",
+      "title": "Slack",
+      "description": "Read channels, search team threads, and post concise status updates.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-slack"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#E01E5A",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "SLACK_BOT_TOKEN",
+          "description": "Slack Bot OAuth Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "discord",
+      "title": "Discord",
+      "description": "Read server channels, moderate messages, and post webhook notifications.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "discord-mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#5865F2",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "DISCORD_BOT_TOKEN",
+          "description": "Discord Bot Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "whatsapp",
+      "title": "WhatsApp Bridge",
+      "description": "Send status summaries and receive mobile commands via WhatsApp.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "whatsapp-mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#25D366",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "outlook",
+      "title": "Microsoft Outlook",
+      "description": "Search Outlook mail, contacts, and draft professional emails.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "outlook-mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#0072C6",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "twilio",
+      "title": "Twilio SMS",
+      "description": "Send SMS alerts and inspect delivery logs via Twilio.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@twilio-alpha/mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#F22F46",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "TWILIO_API_KEY",
+          "description": "Twilio API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "resend",
+      "title": "Resend Email",
+      "description": "Send transactional HTML emails and notifications via Resend API.",
+      "category": "communication",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "resend-mcp"
+      ],
+      "remote_url": null,
+      "icon": "chat",
+      "accent_color": "#E2E8F0",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "RESEND_API_KEY",
+          "description": "Resend API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "notion",
+      "title": "Notion",
+      "description": "Search pages, update databases, and organize personal knowledge in Notion.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.notion.com/mcp",
+      "icon": "productivity",
+      "accent_color": "#E2E8F0",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "gcalendar",
+      "title": "Google Calendar",
+      "description": "Check upcoming events, find free slots, and schedule reminders.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "google-calendar-mcp"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#4285F4",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "linear",
+      "title": "Linear",
+      "description": "Create and triage engineering issues, cycles, and roadmaps in Linear.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.linear.app/mcp",
+      "icon": "productivity",
+      "accent_color": "#5E6AD2",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "jira",
+      "title": "Jira",
+      "description": "Query Jira sprints, update tickets, and track issue transitions.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.atlassian.com/v1/sse",
+      "icon": "productivity",
+      "accent_color": "#0052CC",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "confluence",
+      "title": "Confluence",
+      "description": "Search company wikis, architecture docs, and meeting notes.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.atlassian.com/v1/sse",
+      "icon": "productivity",
+      "accent_color": "#172B4D",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "todoist",
+      "title": "Todoist",
+      "description": "Manage daily to-do lists, due dates, and recurring personal tasks.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "todoist-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#E44332",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "TODOIST_API_TOKEN",
+          "description": "Todoist Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "trello",
+      "title": "Trello",
+      "description": "Organize Kanban boards, cards, and checklists on Trello.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "trello-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#0079BF",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "TRELLO_API_KEY",
+          "description": "Trello API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "asana",
+      "title": "Asana",
+      "description": "Track project milestones, assignees, and task progress in Asana.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.asana.com/sse",
+      "icon": "productivity",
+      "accent_color": "#F06A6A",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "clickup",
+      "title": "ClickUp",
+      "description": "Manage spaces, lists, docs, and time tracking in ClickUp.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "clickup-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#7B68EE",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "CLICKUP_API_KEY",
+          "description": "ClickUp API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "airtable",
+      "title": "Airtable",
+      "description": "Query structured Airtable bases, views, and linked records.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "airtable-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#18BFFF",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "AIRTABLE_API_KEY",
+          "description": "Airtable PAT",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "monday",
+      "title": "Monday.com",
+      "description": "Read and update Monday.com boards, columns, and status workflows.",
+      "category": "productivity",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.monday.com/mcp",
+      "icon": "productivity",
+      "accent_color": "#FF3D57",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "hubspot",
+      "title": "HubSpot CRM",
+      "description": "Inspect contacts, deals, notes, and CRM pipelines in HubSpot.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@hubspot/mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#FF7A59",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "HUBSPOT_ACCESS_TOKEN",
+          "description": "HubSpot Private App Token",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "sqlite",
+      "title": "SQLite",
+      "description": "Run read/write SQL queries and inspect schemas on local SQLite databases.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-sqlite"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#06B6D4",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "postgres",
+      "title": "PostgreSQL",
+      "description": "Inspect schemas and execute read-only analytics queries against PostgreSQL.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#336791",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "POSTGRES_URL",
+          "description": "PostgreSQL Connection URI",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "mysql",
+      "title": "MySQL",
+      "description": "Query tables, indexes, and performance stats on MySQL databases.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mysql-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#00758F",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "mongodb",
+      "title": "MongoDB",
+      "description": "Explore collections, aggregation pipelines, and documents in MongoDB.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mongodb-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#47A248",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "MDB_MCP_CONNECTION_STRING",
+          "description": "MongoDB URI",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "redis",
+      "title": "Redis",
+      "description": "Inspect keys, hashes, streams, and cache TTLs in Redis.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@redis/mcp-redis"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#DC382D",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "supabase",
+      "title": "Supabase",
+      "description": "Manage Supabase Postgres tables, Edge Functions, and Auth users.",
+      "category": "database",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.supabase.com/mcp",
+      "icon": "db",
+      "accent_color": "#3ECF8E",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "firebase",
+      "title": "Firebase",
+      "description": "Inspect Firestore collections, Auth, Hosting, and Cloud Functions.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "firebase-tools",
+        "experimental:mcp"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#FFCA28",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "duckdb",
+      "title": "DuckDB Analytics",
+      "description": "Analyze CSV, Parquet, and JSON datasets locally at blazing speed.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-duckdb"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#FFF000",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "neo4j",
+      "title": "Neo4j Graph",
+      "description": "Run Cypher graph queries and explore connected knowledge graphs.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-neo4j-cypher"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#008CC1",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "qdrant",
+      "title": "Qdrant Vectors",
+      "description": "Store and perform semantic vector similarity search in Qdrant.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-qdrant"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#DC244C",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "pinecone",
+      "title": "Pinecone Vectors",
+      "description": "Query managed vector indexes and namespaces in Pinecone.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@pinecone-database/mcp"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#000000",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "PINECONE_API_KEY",
+          "description": "Pinecone API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "bigquery",
+      "title": "BigQuery",
+      "description": "Run analytical SQL queries over Google BigQuery datasets.",
+      "category": "database",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-bigquery"
+      ],
+      "remote_url": null,
+      "icon": "db",
+      "accent_color": "#669DF6",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "memory",
+      "title": "Knowledge Graph",
+      "description": "Persistent entity-relation memory graph complementary to pezo_brain.db.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#A855F7",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "sequential-thinking",
+      "title": "Sequential Thinking",
+      "description": "Dynamic step-by-step hypothesis decomposition and reflection tool.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#EC4899",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "huggingface",
+      "title": "Hugging Face Hub",
+      "description": "Search open-weight models, datasets, Spaces, and papers on HF.",
+      "category": "ai",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://huggingface.co/mcp",
+      "icon": "ai",
+      "accent_color": "#FFD21E",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "chromadb",
+      "title": "ChromaDB",
+      "description": "Local embedded vector collections for personal document RAG.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "chroma-mcp"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#F97316",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "wolfram",
+      "title": "Wolfram Alpha",
+      "description": "Exact symbolic math, physics, unit conversions, and factual computations.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "wolfram-alpha-mcp"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#DD1100",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "WOLFRAM_APP_ID",
+          "description": "Wolfram App ID",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "e2b-sandbox",
+      "title": "E2B Code Sandbox",
+      "description": "Run untrusted Python/JS code inside disposable cloud micro-VMs.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@e2b/mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#FF8800",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "E2B_API_KEY",
+          "description": "E2B API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "langfuse",
+      "title": "Langfuse Traces",
+      "description": "Inspect LLM prompt traces, token costs, and evaluation scores.",
+      "category": "ai",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "langfuse-mcp"
+      ],
+      "remote_url": null,
+      "icon": "ai",
+      "accent_color": "#6366F1",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "youtube",
+      "title": "YouTube",
+      "description": "Extract Arabic & English video transcripts, metadata, and search videos.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@sinco-lab/mcp-youtube-transcript"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#FF0000",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "ffmpeg",
+      "title": "FFmpeg Media",
+      "description": "Trim, convert, extract audio, and inspect video streams locally.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "ffmpeg-mcp"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#007808",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "spotify",
+      "title": "Spotify",
+      "description": "Search tracks, inspect playlists, and control playback via Spotify API.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "spotify-mcp"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#1DB954",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "elevenlabs",
+      "title": "ElevenLabs Voice",
+      "description": "Ultra-realistic multilingual voice cloning and studio narration.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "elevenlabs-mcp"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#E2E8F0",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [
+        {
+          "name": "ELEVENLABS_API_KEY",
+          "description": "ElevenLabs API Key",
+          "is_required": true,
+          "is_secret": true
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "imagemagick",
+      "title": "ImageMagick",
+      "description": "Resize, compress, watermark, and convert images locally.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "imagemagick-mcp"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#38BDF8",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "whisper-local",
+      "title": "Whisper Audio",
+      "description": "Batch audio-to-SRT subtitle generation and diarization.",
+      "category": "media",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "whisper-mcp"
+      ],
+      "remote_url": null,
+      "icon": "media",
+      "accent_color": "#8B5CF6",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "stripe",
+      "title": "Stripe",
+      "description": "Inspect payments, subscriptions, customers, and invoices in Stripe.",
+      "category": "finance",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.stripe.com",
+      "icon": "finance",
+      "accent_color": "#635BFF",
+      "auth_badge": "OAuth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "shopify",
+      "title": "Shopify",
+      "description": "Manage store products, inventory, orders, and analytics.",
+      "category": "finance",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "shopify-mcp-server"
+      ],
+      "remote_url": null,
+      "icon": "finance",
+      "accent_color": "#96BF48",
+      "auth_badge": "Needs Token",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "yahoo-finance",
+      "title": "Yahoo Finance",
+      "description": "Fetch real-time stock quotes, historical prices, and market news.",
+      "category": "finance",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "yfinance-mcp"
+      ],
+      "remote_url": null,
+      "icon": "finance",
+      "accent_color": "#720E9E",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "coingecko",
+      "title": "CoinGecko Crypto",
+      "description": "Track live cryptocurrency prices, market caps, and trending tokens.",
+      "category": "finance",
+      "transport": "streamable_http",
+      "command": null,
+      "args": [],
+      "remote_url": "https://mcp.api.coingecko.com/sse",
+      "icon": "finance",
+      "accent_color": "#8DC63F",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "time",
+      "title": "World Time & TZ",
+      "description": "Accurate timezone conversions and scheduling helpers offline.",
+      "category": "productivity",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-time"
+      ],
+      "remote_url": null,
+      "icon": "productivity",
+      "accent_color": "#38BDF8",
+      "auth_badge": "No Auth",
+      "allow_network": false,
+      "required_env": [],
+      "version": "1.0.0"
+    },
+    {
+      "id": "weather",
+      "title": "Open-Meteo Weather",
+      "description": "Hyper-local forecasts and weather alerts with zero API key needed.",
+      "category": "web",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "weather-mcp"
+      ],
+      "remote_url": null,
+      "icon": "web",
+      "accent_color": "#0284C7",
+      "auth_badge": "No Auth",
+      "allow_network": true,
+      "required_env": [],
+      "version": "1.0.0"
+    }
+  ]
+}

@@ -30,7 +30,7 @@ class PezoApiClient(
 
         HealthStatus(
             ok = json.optString("status") == "ok",
-            version = json.optString("version", "0.3.0"),
+            version = json.optString("version", "0.4.0"),
             nodes = brain.optInt("nodes", 0),
             synapses = brain.optInt("synapses", 0),
             checkpoints = brain.optInt("checkpoints", 0),
@@ -40,6 +40,64 @@ class PezoApiClient(
             defaultTtsVoice = voice.optString("default_tts_voice", "ar-EG-SalmaNeural"),
         )
     }
+
+    suspend fun chat(
+        message: String,
+        provider: String?,
+        model: String?,
+        thinking: String,
+    ): ChatResponse = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("message", message)
+            .put("thinking", thinking)
+        if (!provider.isNullOrBlank()) payload.put("provider", provider)
+        if (!model.isNullOrBlank()) payload.put("model", model)
+
+        val raw = requestJson("POST", "/chat", payload.toString())
+        val json = JSONObject(raw)
+        ChatResponse(
+            reply = json.optString("reply", ""),
+            thinking = json.optString("thinking").takeIf { it.isNotBlank() && it != "null" },
+            provider = json.optString("provider", provider ?: "auto"),
+            model = json.optString("model", model ?: ""),
+            fallbackUsed = json.optBoolean("fallback_used", false),
+            recalledMemories = json.optInt("recalled_memories", 0),
+            activeMcpTools = json.optInt("active_mcp_tools", 0),
+        )
+    }
+
+    suspend fun listModels(): List<ModelPresetItem> = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/models", null)
+        val arr = JSONObject(raw).optJSONArray("presets") ?: return@withContext emptyList()
+        val out = ArrayList<ModelPresetItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                ModelPresetItem(
+                    id = o.getString("id"),
+                    label = o.optString("label", o.getString("id")),
+                    provider = o.optString("provider", "gemini"),
+                    supportsThinking = o.optBoolean("supports_thinking", false),
+                    badge = o.optString("badge", ""),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun testKeyConnection(provider: String, apiKey: String? = null): ProviderTestResponse =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("provider", provider)
+            if (!apiKey.isNullOrBlank()) body.put("api_key", apiKey.trim())
+            val raw = requestJson("POST", "/config/keys/test", body.toString())
+            val json = JSONObject(raw)
+            ProviderTestResponse(
+                ok = json.optBoolean("ok", false),
+                provider = json.optString("provider", provider),
+                latencyMs = json.optLong("latency_ms", 0L),
+                message = json.optString("message", ""),
+            )
+        }
 
     suspend fun runTask(goal: String): TaskResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("goal", goal).toString()
@@ -59,39 +117,23 @@ class PezoApiClient(
             resumed?.let { parseTaskResult(it) }
         }
 
-    suspend fun listPendingApprovals(): List<PendingApproval> = withContext(Dispatchers.IO) {
-        val raw = requestJson("GET", "/api/v1/approvals", null)
-        val arr = JSONObject(raw).optJSONArray("approvals") ?: return@withContext emptyList()
-        val out = ArrayList<PendingApproval>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            out.add(
-                PendingApproval(
-                    id = obj.getString("id"),
-                    taskId = obj.optString("task_id").takeIf { it.isNotEmpty() && it != "null" },
-                    toolName = obj.optString("tool_name", "unknown"),
-                    riskLevel = obj.optString("risk_level", "destructive"),
-                    reason = obj.optString("reason", ""),
-                    argsJson = obj.optString("args_json", "{}"),
-                ),
-            )
-        }
-        out
-    }
-
     suspend fun searchMcpCatalog(
         query: String = "",
         category: String = "",
         enabledOnly: Boolean = false,
-        limit: Int = 60,
+        pinnedOrEnabledOnly: Boolean = false,
+        limit: Int = 100,
         offset: Int = 0,
     ): McpCatalogPage = withContext(Dispatchers.IO) {
         val params = buildString {
             append("?limit=").append(limit)
             append("&offset=").append(offset)
             if (query.isNotBlank()) append("&q=").append(enc(query.trim()))
-            if (category.isNotBlank()) append("&category=").append(enc(category.trim()))
+            if (category.isNotBlank() && !category.equals("all", ignoreCase = true)) {
+                append("&category=").append(enc(category.trim()))
+            }
             if (enabledOnly) append("&enabled_only=true")
+            if (pinnedOrEnabledOnly) append("&pinned_or_enabled_only=true")
         }
         val raw = requestJson("GET", "/mcp/catalog$params", null)
         val json = JSONObject(raw)
@@ -107,30 +149,40 @@ class PezoApiClient(
                         description = o.optString("description", ""),
                         transport = o.optString("transport", "stdio"),
                         category = o.optString("category", "general"),
+                        icon = o.optString("icon", "code"),
+                        accentColor = o.optString("accent_color", "#3B82F6"),
+                        authBadge = o.optString("auth_badge", "No Auth"),
                         enabled = o.optBoolean("enabled", false),
-                        source = o.optString("source", "official_registry"),
+                        pinned = o.optBoolean("pinned", false),
+                        source = o.optString("source", "curated"),
                     ),
                 )
+            }
+        }
+        val catsArr = json.optJSONArray("categories")
+        val categories = ArrayList<String>()
+        if (catsArr != null) {
+            for (i in 0 until catsArr.length()) {
+                categories.add(catsArr.getString(i))
             }
         }
         McpCatalogPage(
             totalCatalog = json.optInt("total_catalog", items.size),
             enabledCount = json.optInt("enabled_count", 0),
             matched = json.optInt("matched", items.size),
+            categories = categories,
             items = items,
         )
     }
 
-    suspend fun syncMcpCatalog(limit: Int = 1200): Int = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("limit", limit).toString()
-        val raw = requestJson("POST", "/mcp/catalog/sync", body)
-        JSONObject(raw).optInt("total_catalog", 0)
-    }
+    suspend fun syncMcpCatalog(limit: Int = 200, registryUrl: String? = null): Int =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("limit", limit)
+            if (!registryUrl.isNullOrBlank()) body.put("registry_url", registryUrl.trim())
+            val raw = requestJson("POST", "/mcp/catalog/sync", body.toString())
+            JSONObject(raw).optInt("total_catalog", 0)
+        }
 
-    /**
-     * Toggles any MCP server ON or OFF. Uses `POST /mcp/{id}/toggle` for single-segment IDs
-     * and `POST /mcp/toggle` when an official registry ID contains `/`.
-     */
     suspend fun toggleMcp(id: String, enabled: Boolean): McpToggleResponse =
         withContext(Dispatchers.IO) {
             val raw = if (id.contains('/')) {
@@ -173,7 +225,7 @@ class PezoApiClient(
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
             if (code !in 200..299) {
-                throw IllegalStateException("TTS failed (HTTP $code): ${bytes.toString(Charsets.UTF_8)}")
+                throw IllegalStateException("TTS failed (HTTP $code): ${extractErrorMessage(bytes.toString(Charsets.UTF_8))}")
             }
             TtsAudioPayload(
                 bytes = bytes,
@@ -213,7 +265,7 @@ class PezoApiClient(
         val code = conn.responseCode
         val respText = readResponseText(conn, code)
         if (code !in 200..299) {
-            throw IllegalStateException("STT failed (HTTP $code): $respText")
+            throw IllegalStateException("STT failed (HTTP $code): ${extractErrorMessage(respText)}")
         }
         val json = JSONObject(respText)
         SttTranscript(
@@ -303,9 +355,16 @@ class PezoApiClient(
         val code = conn.responseCode
         val text = readResponseText(conn, code)
         if (code !in 200..299) {
-            throw IllegalStateException("HTTP $code on $method $path: $text")
+            throw IllegalStateException(extractErrorMessage(text).ifBlank { "HTTP $code on $method $path" })
         }
         return text
+    }
+
+    private fun extractErrorMessage(raw: String): String {
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.optString("message").takeIf { it.isNotBlank() } ?: raw
+        }.getOrDefault(raw)
     }
 
     private fun readResponseText(conn: HttpURLConnection, code: Int): String {

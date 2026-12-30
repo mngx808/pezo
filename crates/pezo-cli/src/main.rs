@@ -466,7 +466,7 @@ async fn main() -> Result<()> {
                     category,
                     enabled_only,
                     limit,
-                    offset: 0,
+                    ..Default::default()
                 })?;
                 println!("{}", serde_json::to_string_pretty(&res)?);
             }

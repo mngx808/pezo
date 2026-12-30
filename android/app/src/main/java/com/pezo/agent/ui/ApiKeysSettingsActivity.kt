@@ -1,21 +1,24 @@
 package com.pezo.agent.ui
 
 import android.os.Bundle
+import android.view.View
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
 import com.pezo.agent.PezoApp
 import com.pezo.agent.databinding.ActivityApiKeysBinding
 import com.pezo.agent.sync.BrainSyncManager
 import kotlinx.coroutines.launch
 
 /**
- * Secure API Keys & Portable Brain Sync screen backed by Android Keystore (`EncryptedSharedPreferences`)
- * and synced strictly over localhost to `pezo-core` (`POST /config/keys`).
+ * Secure API Keys & Portable Brain Sync screen backed by Android Keystore (`EncryptedSharedPreferences`),
+ * with show/hide toggles, per-provider live Test Connection checks, and strict WindowInsets protection.
  */
 class ApiKeysSettingsActivity : AppCompatActivity() {
 
-    private lateinit var binding: ActivityApiKeysBinding
+    internal lateinit var binding: ActivityApiKeysBinding
     private val app get() = application as PezoApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,31 +26,99 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         binding = ActivityApiKeysBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // CRITICAL: keep top AppBar below status bar and Save & Sync Securely cleanly above nav bar / IME
+        applySafeSystemBarInsets(binding.keysAppBarContainer, binding.keysBottomBar)
+
+        binding.toolbarKeys.setNavigationOnClickListener { finish() }
+
         binding.etBaseUrl.setText(app.keyStore.getBaseUrl())
         binding.etDefaultVoice.setText(app.keyStore.getDefaultVoice())
         refreshKeyLabels(emptyMap())
         fetchCoreKeyStatus()
 
+        binding.btnTestGemini.setOnClickListener {
+            testProvider(
+                provider = "gemini",
+                enteredKey = binding.etGeminiKey.text?.toString(),
+                button = binding.btnTestGemini,
+                resultView = binding.tvGeminiTestResult,
+            )
+        }
+        binding.btnTestNvidia.setOnClickListener {
+            testProvider(
+                provider = "nvidia",
+                enteredKey = binding.etNvidiaKey.text?.toString(),
+                button = binding.btnTestNvidia,
+                resultView = binding.tvNvidiaTestResult,
+            )
+        }
+        binding.btnTestGroq.setOnClickListener {
+            testProvider(
+                provider = "groq",
+                enteredKey = binding.etGroqKey.text?.toString(),
+                button = binding.btnTestGroq,
+                resultView = binding.tvGroqTestResult,
+            )
+        }
+        binding.btnTestTelegram.setOnClickListener {
+            testProvider(
+                provider = "telegram",
+                enteredKey = binding.etTelegramToken.text?.toString(),
+                button = binding.btnTestTelegram,
+                resultView = binding.tvTelegramTestResult,
+            )
+        }
+
         binding.btnSaveKeys.setOnClickListener { saveAndSyncKeys() }
         binding.btnSyncBrain.setOnClickListener { triggerBrainSync() }
     }
 
+    private fun testProvider(
+        provider: String,
+        enteredKey: String?,
+        button: MaterialButton,
+        resultView: TextView,
+    ) {
+        button.isEnabled = false
+        resultView.visibility = View.VISIBLE
+        resultView.setTextColor(0xFF94A3B8.toInt())
+        resultView.text = "Testing $provider connection…"
+
+        lifecycleScope.launch {
+            runCatching { app.api.testKeyConnection(provider, enteredKey?.trim()?.takeIf { it.isNotEmpty() }) }
+                .onSuccess { res ->
+                    if (res.ok) {
+                        resultView.setTextColor(0xFF34D399.toInt())
+                        resultView.text = "✓ ${res.message} (${res.latencyMs}ms)"
+                    } else {
+                        resultView.setTextColor(0xFFF87171.toInt())
+                        resultView.text = "✗ ${res.message}"
+                    }
+                }
+                .onFailure { err ->
+                    resultView.setTextColor(0xFFF87171.toInt())
+                    resultView.text = "✗ ${err.message}"
+                }
+            button.isEnabled = true
+        }
+    }
+
     private fun refreshKeyLabels(coreMap: Map<String, Boolean>) {
-        fun badge(name: String): String {
+        fun badge(title: String, name: String): String {
             val localOk = app.keyStore.isConfigured(name)
             val coreOk = coreMap[name] == true
-            return when {
-                localOk && coreOk -> "$name [Keystore + Core OK]"
-                localOk -> "$name [Keystore Saved]"
-                coreOk -> "$name [Core .env OK]"
-                else -> "$name [Not set]"
+            val state = when {
+                localOk && coreOk -> "✓ Synced"
+                localOk -> "✓ Saved"
+                coreOk -> "✓ Core OK"
+                else -> "Not set"
             }
+            return "$title • $state"
         }
-        binding.tvGeminiLabel.text = badge("GEMINI_API_KEY")
-        binding.tvNvidiaLabel.text = badge("NVIDIA_API_KEY")
-        binding.tvGroqLabel.text = badge("GROQ_API_KEY")
-        binding.tvTelegramTokenLabel.text = badge("TELEGRAM_BOT_TOKEN")
-        binding.tvTelegramChatLabel.text = badge("TELEGRAM_CHAT_ID")
+        binding.tvGeminiLabel.text = badge("Google Gemini API", "GEMINI_API_KEY")
+        binding.tvNvidiaLabel.text = badge("NVIDIA NIM", "NVIDIA_API_KEY")
+        binding.tvGroqLabel.text = badge("Groq (LLM + Whisper)", "GROQ_API_KEY")
+        binding.tvTelegramTokenLabel.text = badge("Telegram Bot", "TELEGRAM_BOT_TOKEN")
     }
 
     private fun fetchCoreKeyStatus() {
@@ -56,18 +127,18 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                 .onSuccess { status ->
                     refreshKeyLabels(status)
                     binding.tvKeysStatus.text =
-                        "Encrypted via Android Keystore (AES256-GCM) • Core connected"
+                        "Encrypted via Android Keystore (AES256-GCM) • Local core connected"
                 }
                 .onFailure {
                     binding.tvKeysStatus.text =
-                        "Encrypted via Android Keystore (AES256-GCM) • Core offline"
+                        "Encrypted via Android Keystore (AES256-GCM) • Local core offline"
                 }
         }
     }
 
     private fun saveAndSyncKeys() {
-        app.keyStore.setBaseUrl(binding.etBaseUrl.text.toString())
-        app.keyStore.setDefaultVoice(binding.etDefaultVoice.text.toString())
+        app.keyStore.setBaseUrl(binding.etBaseUrl.text?.toString().orEmpty())
+        app.keyStore.setDefaultVoice(binding.etDefaultVoice.text?.toString().orEmpty())
 
         val fields = listOf(
             "GEMINI_API_KEY" to binding.etGeminiKey,
@@ -78,10 +149,10 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         )
 
         for ((name, editText) in fields) {
-            val entered = editText.text.toString().trim()
+            val entered = editText.text?.toString()?.trim().orEmpty()
             if (entered.isNotEmpty()) {
                 app.keyStore.saveApiKey(name, entered)
-                editText.text.clear()
+                editText.text?.clear()
             }
         }
 
@@ -89,7 +160,11 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         binding.btnSaveKeys.isEnabled = false
         lifecycleScope.launch {
             if (toSync.isEmpty()) {
-                Toast.makeText(this@ApiKeysSettingsActivity, "Settings saved to Keystore", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@ApiKeysSettingsActivity,
+                    "Settings saved to Android Keystore",
+                    Toast.LENGTH_SHORT,
+                ).show()
                 fetchCoreKeyStatus()
             } else {
                 runCatching { app.api.syncKeysToCore(toSync) }
@@ -97,7 +172,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                         refreshKeyLabels(coreStatus)
                         Toast.makeText(
                             this@ApiKeysSettingsActivity,
-                            "Keys saved in Android Keystore & synced to local core .env (0600)",
+                            "Keys encrypted & synced cleanly to local core (.env 0600)",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -121,7 +196,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             runCatching { BrainSyncManager(this@ApiKeysSettingsActivity, app.api).snapshotFromCore() }
                 .onSuccess { report ->
                     binding.tvSyncOutput.text =
-                        "Synced OK • ${report.brainBytes} bytes • sha256=${report.sha256Prefix}… • saved in ${report.syncDir}"
+                        "Synced OK • ${report.brainBytes} bytes • sha256=${report.sha256Prefix}…"
                 }
                 .onFailure { err ->
                     binding.tvSyncOutput.text = "Sync failed: ${err.message}"

@@ -18,6 +18,7 @@ use tracing::info;
 use crate::agent::AgentEngine;
 use crate::brain::NewNode;
 use crate::error::PezoError;
+use crate::llm::{curated_model_presets, LlmOverride, ProviderKind, ThinkingEffort};
 use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
@@ -41,7 +42,7 @@ pub struct AppState {
     pub mcp_sync_limit: usize,
 }
 
-/// Builds the full `v0.3` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
+/// Builds the full `v0.4` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
 pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
     let state = AppState {
         engine: runtime.engine.clone(),
@@ -60,6 +61,10 @@ pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
 pub fn build_router_with_state(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/chat", post(chat_message))
+        .route("/api/v1/chat", post(chat_message))
+        .route("/models", get(list_models))
+        .route("/api/v1/models", get(list_models))
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/tasks", get(list_tasks).post(create_and_run_task))
         .route("/api/v1/tasks/{id}", get(get_task))
@@ -71,7 +76,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/memory/recall", get(recall_memory))
         .route("/api/v1/tools/execute", post(execute_tool))
         // ---------------------------------------------------------------------
-        // v0.2 Module 1 & 2: 1000+ MCP Settings Catalog + Isolated Sandbox Manager
+        // MCP Store (Curated 100-MCP Catalog) + Isolated Sandbox Manager
         // ---------------------------------------------------------------------
         .route("/mcp/catalog", get(search_mcp_catalog))
         .route("/api/v1/mcp/catalog", get(search_mcp_catalog))
@@ -85,12 +90,14 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/mcp/toggle", post(toggle_mcp_body))
         .route("/mcp/{id}/toggle", post(toggle_mcp_path))
         .route("/api/v1/mcp/{id}/toggle", post(toggle_mcp_path))
+        .route("/mcp/{id}/pin", patch(pin_mcp_path))
+        .route("/api/v1/mcp/{id}/pin", patch(pin_mcp_path))
         .route("/mcp/{id}/config", patch(update_mcp_config))
         .route("/api/v1/mcp/{id}/config", patch(update_mcp_config))
         .route("/mcp/{id}/call", post(call_mcp_tool))
         .route("/api/v1/mcp/{id}/call", post(call_mcp_tool))
         // ---------------------------------------------------------------------
-        // v0.2 Module 3: Lightweight Bilingual Voice Engine (Arabic + English)
+        // Lightweight Bilingual Voice Engine (Arabic + English)
         // ---------------------------------------------------------------------
         .route("/voice/status", get(voice_status))
         .route("/api/v1/voice/status", get(voice_status))
@@ -99,7 +106,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/voice/stt", post(voice_stt))
         .route("/api/v1/voice/stt", post(voice_stt))
         // ---------------------------------------------------------------------
-        // v0.2 Module 4 & 5: Obscura/HTML-to-Markdown Web Fetcher + Telegram Bot
+        // Obscura/HTML-to-Markdown Web Fetcher + Telegram Bot
         // ---------------------------------------------------------------------
         .route("/web/status", get(web_status))
         .route("/api/v1/web/status", get(web_status))
@@ -112,10 +119,12 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/telegram/poll", post(telegram_poll))
         .route("/api/v1/telegram/poll", post(telegram_poll))
         // ---------------------------------------------------------------------
-        // v0.3 Mobile & Cloud Continuity: Secure API Keys Vault + Brain/State Sync
+        // Secure API Keys Vault (with live Test Connection) + Brain/State Sync
         // ---------------------------------------------------------------------
         .route("/config/keys", get(get_keys_status).post(update_keys_vault))
         .route("/api/v1/config/keys", get(get_keys_status).post(update_keys_vault))
+        .route("/config/keys/test", post(test_key_connection))
+        .route("/api/v1/config/keys/test", post(test_key_connection))
         .route("/sync/status", get(sync_status))
         .route("/api/v1/sync/status", get(sync_status))
         .route("/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
@@ -467,6 +476,8 @@ struct McpCatalogParams {
     category: Option<String>,
     #[serde(default)]
     enabled_only: bool,
+    #[serde(default)]
+    pinned_or_enabled_only: bool,
     #[serde(default = "default_mcp_limit")]
     limit: usize,
     #[serde(default)]
@@ -474,7 +485,7 @@ struct McpCatalogParams {
 }
 
 fn default_mcp_limit() -> usize {
-    50
+    100
 }
 
 async fn search_mcp_catalog(
@@ -485,6 +496,7 @@ async fn search_mcp_catalog(
         q: p.q,
         category: p.category,
         enabled_only: p.enabled_only,
+        pinned_or_enabled_only: p.pinned_or_enabled_only,
         limit: p.limit,
         offset: p.offset,
     })?;
@@ -494,17 +506,34 @@ async fn search_mcp_catalog(
 #[derive(Deserialize, Default)]
 struct SyncCatalogBody {
     limit: Option<usize>,
+    registry_url: Option<String>,
 }
 
 async fn sync_mcp_catalog(
     State(state): State<AppState>,
     body: Option<Json<SyncCatalogBody>>,
 ) -> ApiResult<Json<Value>> {
-    let limit = body
-        .and_then(|b| b.0.limit)
-        .unwrap_or(state.mcp_sync_limit);
-    let report = state.mcp.catalog().sync_from_registry(limit).await?;
+    let parsed = body.map(|b| b.0).unwrap_or_default();
+    let limit = parsed.limit.unwrap_or(state.mcp_sync_limit);
+    let report = match parsed.registry_url.as_deref().filter(|u| !u.trim().is_empty()) {
+        Some(url) => state.mcp.catalog().sync_from_url(url, limit).await?,
+        None => state.mcp.catalog().sync_from_registry(limit).await?,
+    };
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct PinMcpBody {
+    pinned: bool,
+}
+
+async fn pin_mcp_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PinMcpBody>,
+) -> ApiResult<Json<Value>> {
+    let entry = state.mcp.catalog().set_pinned(&id, body.pinned)?;
+    Ok(Json(serde_json::to_value(entry).unwrap_or_default()))
 }
 
 async fn register_custom_mcp(
@@ -967,12 +996,93 @@ async fn import_sync_bundle(
     })))
 }
 
+#[derive(Deserialize)]
+struct ChatRequestBody {
+    message: String,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+async fn chat_message(
+    State(state): State<AppState>,
+    Json(body): Json<ChatRequestBody>,
+) -> ApiResult<Json<Value>> {
+    let provider = body
+        .provider
+        .as_deref()
+        .and_then(ProviderKind::from_str_opt);
+    let thinking = body
+        .thinking
+        .as_deref()
+        .map(ThinkingEffort::from_str_lossy)
+        .unwrap_or(ThinkingEffort::Off);
+
+    let reply = state
+        .engine
+        .chat(
+            &body.message,
+            &LlmOverride {
+                provider,
+                model: body.model.filter(|m| !m.trim().is_empty()),
+                thinking,
+            },
+        )
+        .await?;
+    Ok(Json(serde_json::to_value(reply).unwrap_or_default()))
+}
+
+async fn list_models(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "presets": curated_model_presets(),
+        "providers": state.engine.llm().provider_statuses(),
+        "thinking_levels": ["off", "low", "medium", "high"],
+    }))
+}
+
+#[derive(Deserialize)]
+struct TestKeyBody {
+    provider: String,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+async fn test_key_connection(
+    State(state): State<AppState>,
+    Json(body): Json<TestKeyBody>,
+) -> Json<Value> {
+    let p = body.provider.trim().to_lowercase();
+    let res = if p == "telegram" {
+        state
+            .telegram
+            .test_connection(body.api_key.as_deref())
+            .await
+    } else if let Some(kind) = ProviderKind::from_str_opt(&p) {
+        state
+            .engine
+            .llm()
+            .test_provider(kind, body.api_key.as_deref())
+            .await
+    } else {
+        crate::llm::ProviderTestResult {
+            ok: false,
+            provider: p,
+            latency_ms: 0,
+            message: "Unknown provider (expected gemini, nvidia_nim, groq, or telegram)".into(),
+        }
+    };
+    Json(serde_json::to_value(res).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::Brain;
     use crate::config::PezoConfig;
-    use crate::llm::{LlmClient, LlmRequest, LlmResponse, ProviderKind, ProviderStatus};
+    use crate::llm::{LlmClient, LlmRequest, LlmResponse, ProviderKind, ProviderStatus, ProviderTestResult};
     use crate::mcp_catalog::McpCatalog;
     use crate::safety::SafetyGate;
     use crate::state::StateStore;
@@ -987,11 +1097,20 @@ mod tests {
 
     #[async_trait]
     impl LlmClient for DummyLlm {
-        async fn complete(&self, _request: LlmRequest) -> crate::error::Result<LlmResponse> {
+        async fn complete(&self, request: LlmRequest) -> crate::error::Result<LlmResponse> {
+            let model = request
+                .model_override
+                .unwrap_or_else(|| "mock-model".to_string());
+            let thinking = if request.thinking != ThinkingEffort::Off {
+                Some(format!("Reasoning at {:?} effort", request.thinking))
+            } else {
+                None
+            };
             Ok(LlmResponse {
-                content: r#"{"summary":"ok","steps":[{"name":"inspect","description":"list files","action":{"tool":"list_dir","path":".","max_depth":1}}]}"#.into(),
-                provider: ProviderKind::Mock,
-                model: "mock".into(),
+                content: format!("Reply via {model}"),
+                thinking,
+                provider: request.provider_override.unwrap_or(ProviderKind::Mock),
+                model,
                 fallback_used: false,
             })
         }
@@ -999,10 +1118,23 @@ mod tests {
         fn provider_statuses(&self) -> Vec<ProviderStatus> {
             vec![]
         }
+
+        async fn test_provider(
+            &self,
+            provider: ProviderKind,
+            _key_override: Option<&str>,
+        ) -> ProviderTestResult {
+            ProviderTestResult {
+                ok: true,
+                provider: provider.to_string(),
+                latency_ms: 5,
+                message: "Connected (5ms)".into(),
+            }
+        }
     }
 
     #[tokio::test]
-    async fn health_mcp_catalog_and_safety_gate_http_endpoints_work() {
+    async fn e2e_keys_model_thinking_chat_mcp_and_safety_gate_work() {
         let dir = tempdir().unwrap();
         let cfg = PezoConfig::for_paths(
             dir.path().join("pezo_brain.db"),
@@ -1038,7 +1170,7 @@ mod tests {
             mcp_sync_limit: 100,
         });
 
-        // 1. Health check
+        // 1. Health & Models endpoints
         let res = app
             .clone()
             .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
@@ -1046,7 +1178,66 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 2. MCP Catalog search (seeded Canva & Obscura)
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/models").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 2. Save key + test provider connection
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/config/keys")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"keys":{"TELEGRAM_CHAT_ID":"424242"}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        std::env::remove_var("TELEGRAM_CHAT_ID");
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/config/keys/test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"provider":"nvidia_nim"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 3. Chat endpoint with custom NVIDIA model + High Thinking effort
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/chat")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"message":"مرحباً يا بيزو","provider":"nvidia_nim","model":"moonshotai/kimi-k2-thinking","thinking":"high"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let chat_bytes = axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap();
+        let chat_json: Value = serde_json::from_slice(&chat_bytes).unwrap();
+        assert_eq!(chat_json["model"], "moonshotai/kimi-k2-thinking");
+        assert_eq!(chat_json["provider"], "nvidia_nim");
+        assert!(chat_json["thinking"].as_str().unwrap().contains("High"));
+
+        // 4. Curated 100-MCP Catalog search
         let res = app
             .clone()
             .oneshot(
@@ -1059,32 +1250,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 3. Config keys status + portable sync bundle export
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/config/keys")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/sync/bundle")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-
-        // 4. Destructive tool call returns 202 Accepted with approval_id
+        // 5. Destructive tool call returns 202 Accepted with approval_id
         let res = app
             .clone()
             .oneshot(

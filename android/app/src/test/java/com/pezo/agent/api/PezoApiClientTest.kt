@@ -64,7 +64,23 @@ class PezoApiClientTest {
                     val out = s.getOutputStream()
                     when {
                         path.startsWith("/health") -> {
-                            val body = """{"status":"ok","version":"0.3.0","brain":{"nodes":4,"synapses":2,"checkpoints":5,"pending_approvals":1},"mcp":{"total_catalog":1060,"active_sandboxes":1},"voice":{"default_tts_voice":"ar-EG-SalmaNeural"}}""".toByteArray()
+                            val body = """{"status":"ok","version":"0.4.0","brain":{"nodes":4,"synapses":2,"checkpoints":5,"pending_approvals":0},"mcp":{"total_catalog":100,"active_sandboxes":1},"voice":{"default_tts_voice":"ar-EG-SalmaNeural"}}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/chat") -> {
+                            val body = """{"reply":"أهلاً! تم تشغيل Pezo v0.4 بنجاح.","thinking":"Checking memory nodes and active Canva MCP tools.","provider":"nvidia","model":"moonshotai/kimi-k2-thinking","fallback_used":false,"recalled_memories":2,"active_mcp_tools":1}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/models") -> {
+                            val body = """{"presets":[{"id":"gemini-2.5-flash","label":"Gemini 2.5 Flash","provider":"gemini","supports_thinking":true,"badge":"Fast"},{"id":"moonshotai/kimi-k2-thinking","label":"Kimi K2 Thinking","provider":"nvidia","supports_thinking":true,"badge":"Kimi"}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/config/keys/test") -> {
+                            val body = """{"ok":true,"provider":"nvidia","latency_ms":118,"message":"NVIDIA NIM connection verified"}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/mcp/catalog") -> {
+                            val body = """{"total_catalog":100,"enabled_count":1,"matched":1,"categories":["design","developer"],"items":[{"id":"canva","title":"Canva","description":"Create designs via Canva MCP.","transport":"streamable_http","category":"design","icon":"design","accent_color":"#00C4CC","auth_badge":"OAuth","enabled":true,"pinned":true,"source":"curated"}]}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/mcp/canva/toggle") -> {
@@ -145,11 +161,29 @@ class PezoApiClientTest {
     }
 
     @Test
-    fun parsesHealthToggleTtsSttAndKeySyncCleanly() = runBlocking {
+    fun parsesV04ChatModelsKeyTestCuratedMcpVoiceAndSyncCleanly() = runBlocking {
         val h = client.getHealth()
         assertTrue(h.ok)
-        assertEquals(1060, h.totalMcpCatalog)
-        assertEquals("ar-EG-SalmaNeural", h.defaultTtsVoice)
+        assertEquals("0.4.0", h.version)
+        assertEquals(100, h.totalMcpCatalog)
+
+        val models = client.listModels()
+        assertEquals(2, models.size)
+        assertEquals("moonshotai/kimi-k2-thinking", models[1].id)
+
+        val chat = client.chat("اختبار", "nvidia", "moonshotai/kimi-k2-thinking", "high")
+        assertTrue(chat.reply.contains("Pezo v0.4"))
+        assertTrue(chat.thinking!!.contains("Canva"))
+        assertEquals("nvidia", chat.provider)
+
+        val testRes = client.testKeyConnection("nvidia", "nvapi-dummy-test")
+        assertTrue(testRes.ok)
+        assertEquals(118L, testRes.latencyMs)
+
+        val catalog = client.searchMcpCatalog(category = "design", pinnedOrEnabledOnly = true)
+        assertEquals(100, catalog.totalCatalog)
+        assertEquals("#00C4CC", catalog.items[0].accentColor)
+        assertEquals("OAuth", catalog.items[0].authBadge)
 
         val toggled = client.toggleMcp("canva", true)
         assertTrue(toggled.enabled)

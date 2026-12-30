@@ -9,6 +9,10 @@ use crate::error::{PezoError, Result};
 /// Hard retry cap enforced across every task step to protect API quotas and battery.
 pub const MAX_STEP_RETRIES: u32 = 3;
 
+/// Default public curated 100-MCP registry hosted in this repository.
+pub const DEFAULT_MCP_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/mngx808/pezo/main/registry/mcp_catalog.json";
+
 /// Provider-specific configuration loaded exclusively from environment variables (`.env`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -29,7 +33,7 @@ impl ProviderConfig {
     }
 }
 
-/// Configuration for the 1000+ MCP catalog and per-MCP isolated sandbox runner.
+/// Configuration for the curated MCP catalog and per-MCP isolated sandbox runner.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpConfig {
     pub registry_url: String,
@@ -89,6 +93,7 @@ pub struct PezoConfig {
     pub workspace_dir: PathBuf,
     pub gemini: ProviderConfig,
     pub nvidia: ProviderConfig,
+    pub groq: ProviderConfig,
     pub mcp: McpConfig,
     pub voice: VoiceConfig,
     pub web: WebConfig,
@@ -100,7 +105,6 @@ pub struct PezoConfig {
 impl PezoConfig {
     /// Loads configuration from `.env` (if present) and process environment variables.
     pub fn from_env() -> Result<Self> {
-        // Silently ignore missing `.env` so container/CI env vars still work.
         let _ = dotenvy::dotenv();
 
         let bind_str = env_or("PEZO_BIND_ADDR", "127.0.0.1:7420");
@@ -134,8 +138,18 @@ impl PezoConfig {
         let nvidia = ProviderConfig {
             api_key: env_non_empty("NVIDIA_API_KEY"),
             base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-            planner_model: env_or("NVIDIA_PLANNER_MODEL", "meta/llama-3.3-70b-instruct"),
+            planner_model: env_or(
+                "NVIDIA_PLANNER_MODEL",
+                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            ),
             coder_model: env_or("NVIDIA_CODER_MODEL", "qwen/qwen2.5-coder-32b-instruct"),
+        };
+
+        let groq = ProviderConfig {
+            api_key: env_non_empty("GROQ_API_KEY"),
+            base_url: env_or("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+            planner_model: env_or("GROQ_PLANNER_MODEL", "llama-3.3-70b-versatile"),
+            coder_model: env_or("GROQ_CODER_MODEL", "qwen/qwen3-32b"),
         };
 
         let sandbox_raw = PathBuf::from(env_or("PEZO_MCP_SANDBOX_ROOT", ".pezo/sandboxes"));
@@ -146,11 +160,8 @@ impl PezoConfig {
         };
 
         let mcp = McpConfig {
-            registry_url: env_or(
-                "PEZO_MCP_REGISTRY_URL",
-                "https://registry.modelcontextprotocol.io/v0/servers",
-            ),
-            sync_limit: env_u64("PEZO_MCP_SYNC_LIMIT", 1200) as usize,
+            registry_url: env_or("PEZO_MCP_REGISTRY_URL", DEFAULT_MCP_REGISTRY_URL),
+            sync_limit: env_u64("PEZO_MCP_SYNC_LIMIT", 200) as usize,
             sandbox_root,
             max_memory_mb: env_u64("PEZO_MCP_MAX_MEMORY_MB", 512),
             call_timeout_secs: env_u64("PEZO_MCP_CALL_TIMEOUT_SECS", 30),
@@ -190,6 +201,7 @@ impl PezoConfig {
             workspace_dir,
             gemini,
             nvidia,
+            groq,
             mcp,
             voice,
             web,
@@ -215,12 +227,18 @@ impl PezoConfig {
             nvidia: ProviderConfig {
                 api_key: None,
                 base_url: "https://integrate.api.nvidia.com/v1".to_string(),
-                planner_model: "meta/llama-3.3-70b-instruct".to_string(),
+                planner_model: "nvidia/llama-3.3-nemotron-super-49b-v1.5".to_string(),
                 coder_model: "qwen/qwen2.5-coder-32b-instruct".to_string(),
             },
+            groq: ProviderConfig {
+                api_key: None,
+                base_url: "https://api.groq.com/openai/v1".to_string(),
+                planner_model: "llama-3.3-70b-versatile".to_string(),
+                coder_model: "qwen/qwen3-32b".to_string(),
+            },
             mcp: McpConfig {
-                registry_url: "https://registry.modelcontextprotocol.io/v0/servers".to_string(),
-                sync_limit: 1200,
+                registry_url: DEFAULT_MCP_REGISTRY_URL.to_string(),
+                sync_limit: 200,
                 sandbox_root,
                 max_memory_mb: 512,
                 call_timeout_secs: 30,

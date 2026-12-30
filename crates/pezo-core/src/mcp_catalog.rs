@@ -10,6 +10,10 @@ use tracing::{info, warn};
 
 use crate::error::{PezoError, Result};
 
+/// Embedded curated 100-MCP catalog JSON shipped in this repo (`registry/mcp_catalog.json`)
+/// so even offline first boots immediately show 100 clean, categorized, icon-badged MCPs.
+const BUNDLED_CURATED_CATALOG: &str = include_str!("../../../registry/mcp_catalog.json");
+
 /// Transport protocol used to communicate with an MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,10 +66,14 @@ pub struct McpCatalogEntry {
     pub remote_url: Option<String>,
     pub required_env: Vec<McpEnvSpec>,
     pub category: String,
+    pub icon: String,
+    pub accent_color: String,
+    pub auth_badge: String,
     pub version: Option<String>,
     pub website_url: Option<String>,
     pub repo_url: Option<String>,
     pub enabled: bool,
+    pub pinned: bool,
     /// Only the names of configured scoped env vars are returned over HTTP to prevent secret leaks.
     pub configured_env_keys: Vec<String>,
     pub allow_network: bool,
@@ -79,12 +87,13 @@ pub struct McpLaunchSpec {
     pub scoped_env: HashMap<String, String>,
 }
 
-/// Search parameters for the MCP Settings Catalog API/CLI.
+/// Search parameters for the MCP Store API/CLI.
 #[derive(Debug, Clone, Default)]
 pub struct CatalogSearchQuery {
     pub q: Option<String>,
     pub category: Option<String>,
     pub enabled_only: bool,
+    pub pinned_or_enabled_only: bool,
     pub limit: usize,
     pub offset: usize,
 }
@@ -94,6 +103,7 @@ pub struct CatalogSearchResult {
     pub total_catalog: i64,
     pub enabled_count: i64,
     pub matched: i64,
+    pub categories: Vec<String>,
     pub items: Vec<McpCatalogEntry>,
 }
 
@@ -105,7 +115,8 @@ pub struct RegistrySyncReport {
     pub total_catalog: i64,
 }
 
-/// Searchable SQLite-backed catalog of 1000+ MCP servers synced from official public registries.
+/// Searchable SQLite-backed catalog of curated high-value MCP servers, seeded from
+/// `registry/mcp_catalog.json` and refreshable live from GitHub or any custom registry URL.
 #[derive(Clone)]
 pub struct McpCatalog {
     conn: Arc<Mutex<Connection>>,
@@ -114,7 +125,7 @@ pub struct McpCatalog {
 }
 
 impl McpCatalog {
-    /// Opens the `mcp_catalog` tables inside `pezo_brain.db` and seeds curated core MCPs.
+    /// Opens the `mcp_catalog` tables inside `pezo_brain.db` and seeds the 100 curated MCPs.
     pub fn open<P: AsRef<Path>>(db_path: P, registry_url: String) -> Result<Self> {
         if let Some(parent) = db_path.as_ref().parent() {
             if !parent.as_os_str().is_empty() {
@@ -149,10 +160,14 @@ impl McpCatalog {
                 remote_url TEXT,
                 required_env_json TEXT NOT NULL DEFAULT '[]',
                 category TEXT NOT NULL DEFAULT 'general',
+                icon TEXT NOT NULL DEFAULT 'code',
+                accent_color TEXT NOT NULL DEFAULT '#3B82F6',
+                auth_badge TEXT NOT NULL DEFAULT 'No Auth',
                 version TEXT,
                 website_url TEXT,
                 repo_url TEXT,
                 enabled INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0,
                 user_env_json TEXT NOT NULL DEFAULT '{}',
                 allow_network INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
@@ -164,6 +179,16 @@ impl McpCatalog {
             ",
         )?;
 
+        // Idempotent schema migrations for databases upgraded from v0.2/v0.3.
+        for alter in [
+            "ALTER TABLE mcp_catalog ADD COLUMN icon TEXT NOT NULL DEFAULT 'code'",
+            "ALTER TABLE mcp_catalog ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#3B82F6'",
+            "ALTER TABLE mcp_catalog ADD COLUMN auth_badge TEXT NOT NULL DEFAULT 'No Auth'",
+            "ALTER TABLE mcp_catalog ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(alter, []);
+        }
+
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("pezo-core/", env!("CARGO_PKG_VERSION")))
@@ -174,7 +199,7 @@ impl McpCatalog {
             registry_url,
             http,
         };
-        catalog.seed_core_entries()?;
+        catalog.seed_bundled_curated()?;
         Ok(catalog)
     }
 
@@ -182,239 +207,159 @@ impl McpCatalog {
         &self.registry_url
     }
 
-    /// Seeds essential Pezo integrations (Canva, GitHub, Drive, Filesystem, Obscura, Telegram, etc.)
-    /// without overwriting existing user-configured flags or secrets.
-    fn seed_core_entries(&self) -> Result<()> {
-        let seeds = vec![
-            SeedServer::remote(
-                "canva",
-                "Canva",
-                "Design presentations, social posts, banners, and brand assets via Canva's official remote MCP server.",
-                "https://mcp.canva.com/mcp",
-                "design",
-                vec![McpEnvSpec {
-                    name: "CANVA_ACCESS_TOKEN".into(),
-                    description: "OAuth Bearer token for Canva MCP".into(),
-                    is_required: false,
-                    is_secret: true,
-                }],
-            ),
-            SeedServer::stdio(
-                "github",
-                "GitHub",
-                "Repositories, pull requests, issues, code search, and GitHub Actions automation.",
-                "npx",
-                &["-y", "@modelcontextprotocol/server-github"],
-                "developer",
-                true,
-                vec![McpEnvSpec {
-                    name: "GITHUB_PERSONAL_ACCESS_TOKEN".into(),
-                    description: "Scoped GitHub token for this MCP sandbox".into(),
-                    is_required: true,
-                    is_secret: true,
-                }],
-            ),
-            SeedServer::stdio(
-                "gdrive",
-                "Google Drive",
-                "Search, inspect, and read documents, sheets, and files stored in Google Drive.",
-                "npx",
-                &["-y", "@modelcontextprotocol/server-gdrive"],
-                "storage",
-                true,
-                vec![McpEnvSpec {
-                    name: "GDRIVE_CREDENTIALS_PATH".into(),
-                    description: "Path to scoped Google Drive OAuth credentials".into(),
-                    is_required: false,
-                    is_secret: false,
-                }],
-            ),
-            SeedServer::stdio(
-                "filesystem",
-                "Filesystem (Sandboxed)",
-                "Sandboxed local directory & file read/write tools via official MCP filesystem server.",
-                "npx",
-                &["-y", "@modelcontextprotocol/server-filesystem", "."],
-                "storage",
-                false,
-                vec![],
-            ),
-            SeedServer::stdio(
-                "obscura",
-                "Obscura Headless Browser",
-                "Lightweight Rust headless browser MCP for fast web reading and DOM interaction without Chromium.",
-                "obscura-mcp",
-                &[],
-                "web",
-                true,
-                vec![],
-            ),
-            SeedServer::stdio(
-                "telegram",
-                "Telegram Bot",
-                "Send concise status updates, approval requests, and next-task proposals via Telegram.",
-                "npx",
-                &["-y", "telegram-mcp"],
-                "communication",
-                true,
-                vec![McpEnvSpec {
-                    name: "TELEGRAM_BOT_TOKEN".into(),
-                    description: "Telegram Bot API token".into(),
-                    is_required: true,
-                    is_secret: true,
-                }],
-            ),
-            SeedServer::stdio(
-                "fetch",
-                "Web Fetch (HTML to Markdown)",
-                "Lightweight HTTP fetcher converting web pages and docs to clean Markdown.",
-                "uvx",
-                &["mcp-server-fetch"],
-                "web",
-                true,
-                vec![],
-            ),
-            SeedServer::stdio(
-                "sqlite",
-                "SQLite Inspector",
-                "Query, inspect schemas, and analyze local SQLite databases.",
-                "uvx",
-                &["mcp-server-sqlite"],
-                "database",
-                false,
-                vec![],
-            ),
-            SeedServer::stdio(
-                "memory",
-                "Knowledge Graph Memory",
-                "Auxiliary entity-relation knowledge graph server over stdio.",
-                "npx",
-                &["-y", "@modelcontextprotocol/server-memory"],
-                "ai",
-                false,
-                vec![],
-            ),
-            SeedServer::stdio(
-                "sequential-thinking",
-                "Sequential Thinking",
-                "Structured multi-step reasoning and hypothesis verification MCP.",
-                "npx",
-                &["-y", "@modelcontextprotocol/server-sequential-thinking"],
-                "ai",
-                false,
-                vec![],
-            ),
-        ];
-
-        let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().expect("mcp catalog mutex poisoned");
-        for s in seeds {
-            let args_json = serde_json::to_string(&s.args)?;
-            let env_json = serde_json::to_string(&s.required_env)?;
-            conn.execute(
-                "INSERT OR IGNORE INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, version, website_url, repo_url, enabled, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, 'curated', ?4, ?5, ?6, ?7, ?8, ?9, '1.0.0', NULL, NULL, 0, '{}', ?10, ?11)",
-                params![
-                    s.id,
-                    s.title,
-                    s.description,
-                    s.transport.as_str(),
-                    s.command,
-                    args_json,
-                    s.remote_url,
-                    env_json,
-                    s.category,
-                    if s.allow_network { 1 } else { 0 },
-                    now
-                ],
-            )?;
-        }
+    /// Seeds the 100 curated MCP entries from the embedded `registry/mcp_catalog.json`
+    /// without overwriting user-configured `enabled`, `pinned`, or scoped `user_env_json`.
+    fn seed_bundled_curated(&self) -> Result<()> {
+        let parsed: CuratedRegistryFile = serde_json::from_str(BUNDLED_CURATED_CATALOG)?;
+        let items: Vec<RegistryNormalized> = parsed
+            .servers
+            .into_iter()
+            .map(RegistryNormalized::from_curated)
+            .collect();
+        self.upsert_batch(items, "curated")?;
         Ok(())
     }
 
-    /// Fetches and caches 1000+ MCP server definitions from the official public MCP Registry
-    /// using cursor pagination, storing them in SQLite for instant offline search.
+    /// Refreshes the local catalog from the configured public GitHub registry URL
+    /// (`registry/mcp_catalog.json` by default) or an optional upstream MCP Registry URL.
     pub async fn sync_from_registry(&self, max_entries: usize) -> Result<RegistrySyncReport> {
-        let target = max_entries.clamp(10, 5000);
-        let mut cursor: Option<String> = None;
-        let mut pages_fetched = 0usize;
+        self.sync_from_url(&self.registry_url.clone(), max_entries)
+            .await
+    }
+
+    pub async fn sync_from_url(
+        &self,
+        url_base: &str,
+        max_entries: usize,
+    ) -> Result<RegistrySyncReport> {
+        let trimmed = url_base.trim();
+        let resp = self
+            .http
+            .get(trimmed)
+            .send()
+            .await
+            .map_err(|e| PezoError::Mcp(format!("registry fetch failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let preview: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            return Err(PezoError::Mcp(format!(
+                "MCP registry returned HTTP {status}: {preview}"
+            )));
+        }
+
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| PezoError::Mcp(format!("failed reading registry response: {e}")))?;
+
+        // 1. Try Pezo Curated Registry JSON (`registry/mcp_catalog.json`) first.
+        if let Ok(curated) = serde_json::from_str::<CuratedRegistryFile>(&body_text) {
+            if !curated.servers.is_empty() {
+                let normalized: Vec<RegistryNormalized> = curated
+                    .servers
+                    .into_iter()
+                    .take(max_entries.clamp(10, 500))
+                    .map(RegistryNormalized::from_curated)
+                    .collect();
+                let upserted = self.upsert_batch(normalized, "curated")?;
+                let total = self.total_count()?;
+                info!(
+                    url = trimmed,
+                    upserted,
+                    total_catalog = total,
+                    "Synced curated MCP catalog"
+                );
+                return Ok(RegistrySyncReport {
+                    registry_url: trimmed.to_string(),
+                    pages_fetched: 1,
+                    servers_upserted: upserted,
+                    total_catalog: total,
+                });
+            }
+        }
+
+        // 2. Fall back to paginated official MCP Registry format (`{ servers: [{ server: {...} }], metadata: { nextCursor } }`).
+        let target = max_entries.clamp(10, 2000);
         let mut collected: HashMap<String, RegistryNormalized> = HashMap::new();
         let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut pages_fetched = 0usize;
+
+        let first_page: OfficialRegistryPage = serde_json::from_str(&body_text)
+            .map_err(|e| PezoError::Mcp(format!("invalid MCP registry JSON: {e}")))?;
+        pages_fetched += 1;
+        let mut next_cursor = first_page
+            .metadata
+            .and_then(|m| m.next_cursor)
+            .filter(|c| !c.trim().is_empty());
+
+        for item in first_page.servers {
+            if let Some(norm) = normalize_official_item(item) {
+                collected.entry(norm.id.clone()).or_insert(norm);
+            }
+            if collected.len() >= target {
+                break;
+            }
+        }
 
         while collected.len() < target {
-            let mut url = format!(
-                "{}?limit=100&version=latest",
-                self.registry_url.trim_end_matches('/')
-            );
-            if let Some(ref c) = cursor {
-                url.push_str("&cursor=");
-                url.push_str(&percent_encode_query_val(c));
+            let Some(c) = next_cursor.take() else { break };
+            if !seen_cursors.insert(c.clone()) {
+                break;
             }
-
-            let resp = self
+            let sep = if trimmed.contains('?') { '&' } else { '?' };
+            let next_url = format!(
+                "{trimmed}{sep}limit=100&version=latest&cursor={}",
+                percent_encode_query_val(&c)
+            );
+            let r = self
                 .http
-                .get(&url)
+                .get(&next_url)
                 .send()
                 .await
-                .map_err(|e| PezoError::Mcp(format!("registry fetch failed: {e}")))?;
-
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let preview: String = resp.text().await.unwrap_or_default().chars().take(200).collect();
-                return Err(PezoError::Mcp(format!(
-                    "MCP registry returned HTTP {status}: {preview}"
-                )));
+                .map_err(|e| PezoError::Mcp(format!("registry pagination failed: {e}")))?;
+            if !r.status().is_success() {
+                break;
             }
-
-            let page: RegistryPage = resp
+            let page: OfficialRegistryPage = r
                 .json()
                 .await
-                .map_err(|e| PezoError::Mcp(format!("invalid MCP registry JSON: {e}")))?;
-
+                .map_err(|e| PezoError::Mcp(format!("invalid registry page JSON: {e}")))?;
             pages_fetched += 1;
             let batch_len = page.servers.len();
-
             for item in page.servers {
-                if let Some(norm) = normalize_registry_item(item) {
+                if let Some(norm) = normalize_official_item(item) {
                     collected.entry(norm.id.clone()).or_insert(norm);
                 }
                 if collected.len() >= target {
                     break;
                 }
             }
-
-            let next = page
-                .metadata
-                .and_then(|m| m.next_cursor)
-                .filter(|c| !c.trim().is_empty());
-
-            match next {
-                Some(c) if batch_len > 0 && seen_cursors.insert(c.clone()) => {
-                    cursor = Some(c);
-                }
-                _ => break,
+            if batch_len > 0 {
+                next_cursor = page
+                    .metadata
+                    .and_then(|m| m.next_cursor)
+                    .filter(|c| !c.trim().is_empty());
             }
         }
 
-        let upserted = self.upsert_registry_batch(collected.into_values().collect())?;
+        let upserted = self.upsert_batch(collected.into_values().collect(), "official_registry")?;
         let total = self.total_count()?;
-        info!(
-            pages_fetched,
-            upserted,
-            total_catalog = total,
-            "Synced MCP catalog from official registry"
-        );
-
         Ok(RegistrySyncReport {
-            registry_url: self.registry_url.clone(),
+            registry_url: trimmed.to_string(),
             pages_fetched,
             servers_upserted: upserted,
             total_catalog: total,
         })
     }
 
-    fn upsert_registry_batch(&self, items: Vec<RegistryNormalized>) -> Result<usize> {
+    fn upsert_batch(&self, items: Vec<RegistryNormalized>, source: &str) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().expect("mcp catalog mutex poisoned");
         let tx = conn.transaction()?;
@@ -423,21 +368,25 @@ impl McpCatalog {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, version, website_url, repo_url, enabled, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, 'official_registry', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, '{}', 1, ?13)
+                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, 0, '{}', ?17, ?18)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
-                    source = CASE WHEN mcp_catalog.source = 'curated' THEN 'curated' ELSE excluded.source END,
+                    source = CASE WHEN mcp_catalog.source = 'custom' THEN 'custom' ELSE excluded.source END,
                     transport = excluded.transport,
                     command = COALESCE(excluded.command, mcp_catalog.command),
                     args_json = CASE WHEN excluded.args_json != '[]' THEN excluded.args_json ELSE mcp_catalog.args_json END,
                     remote_url = COALESCE(excluded.remote_url, mcp_catalog.remote_url),
                     required_env_json = excluded.required_env_json,
                     category = excluded.category,
+                    icon = excluded.icon,
+                    accent_color = excluded.accent_color,
+                    auth_badge = excluded.auth_badge,
                     version = excluded.version,
                     website_url = COALESCE(excluded.website_url, mcp_catalog.website_url),
                     repo_url = COALESCE(excluded.repo_url, mcp_catalog.repo_url),
+                    allow_network = excluded.allow_network,
                     updated_at = excluded.updated_at",
             )?;
 
@@ -448,15 +397,20 @@ impl McpCatalog {
                     item.id,
                     item.title,
                     item.description,
+                    source,
                     item.transport.as_str(),
                     item.command,
                     args_json,
                     item.remote_url,
                     env_json,
                     item.category,
+                    item.icon,
+                    item.accent_color,
+                    item.auth_badge,
                     item.version,
                     item.website_url,
                     item.repo_url,
+                    if item.allow_network { 1 } else { 0 },
                     now
                 ])?;
                 count += 1;
@@ -473,13 +427,18 @@ impl McpCatalog {
         let args_json = serde_json::to_string(&spec.args)?;
         let env_spec_json = serde_json::to_string(&spec.required_env)?;
         let user_env_json = serde_json::to_string(&spec.env)?;
+        let auth_badge = if spec.required_env.is_empty() {
+            "No Auth"
+        } else {
+            "Needs Token"
+        };
 
         {
             let conn = self.conn.lock().expect("mcp catalog mutex poisoned");
             conn.execute(
                 "INSERT INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, version, website_url, repo_url, enabled, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?6, ?7, ?8, ?9, 'custom', NULL, NULL, 0, ?10, ?11, ?12)
+                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
+                 VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?6, ?7, ?8, ?9, 'code', '#38BDF8', ?10, 'custom', NULL, NULL, 0, 1, ?11, ?12, ?13)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
@@ -502,6 +461,7 @@ impl McpCatalog {
                     spec.remote_url,
                     env_spec_json,
                     spec.category,
+                    auth_badge,
                     user_env_json,
                     if spec.allow_network { 1 } else { 0 },
                     now
@@ -510,7 +470,7 @@ impl McpCatalog {
         }
 
         self.get(&spec.id)?
-            .ok_or_else(|| PezoError::NotFound(format!("MCP '{id}' missing after insert", id = spec.id)))
+            .ok_or_else(|| PezoError::NotFound(format!("MCP '{}' missing after insert", spec.id)))
     }
 
     pub fn search(&self, query: &CatalogSearchQuery) -> Result<CatalogSearchResult> {
@@ -522,6 +482,12 @@ impl McpCatalog {
             [],
             |r| r.get(0),
         )?;
+
+        let mut cat_stmt =
+            conn.prepare("SELECT DISTINCT category FROM mcp_catalog ORDER BY category ASC")?;
+        let categories: Vec<String> = cat_stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -542,7 +508,7 @@ impl McpCatalog {
 
         if let Some(ref cat) = query.category {
             let trimmed = cat.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all") {
                 clauses.push("LOWER(category) = ?".to_string());
                 values.push(rusqlite::types::Value::Text(trimmed.to_lowercase()));
             }
@@ -550,6 +516,8 @@ impl McpCatalog {
 
         if query.enabled_only {
             clauses.push("enabled = 1".to_string());
+        } else if query.pinned_or_enabled_only {
+            clauses.push("(enabled = 1 OR pinned = 1)".to_string());
         }
 
         let where_sql = if clauses.is_empty() {
@@ -566,17 +534,17 @@ impl McpCatalog {
         )?;
 
         let limit = if query.limit == 0 {
-            50
+            100
         } else {
             query.limit.clamp(1, 200)
         };
         let list_sql = format!(
             "SELECT id, title, description, source, transport, command, args_json, remote_url,
-                    required_env_json, category, version, website_url, repo_url, enabled,
-                    user_env_json, allow_network, updated_at
+                    required_env_json, category, icon, accent_color, auth_badge, version,
+                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at
              FROM mcp_catalog
              {where_sql}
-             ORDER BY enabled DESC, CASE source WHEN 'curated' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, title ASC
+             ORDER BY enabled DESC, pinned DESC, CASE source WHEN 'curated' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, title ASC
              LIMIT ? OFFSET ?"
         );
 
@@ -595,6 +563,7 @@ impl McpCatalog {
             total_catalog,
             enabled_count,
             matched,
+            categories,
             items,
         })
     }
@@ -607,8 +576,8 @@ impl McpCatalog {
         let conn = self.conn.lock().expect("mcp catalog mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT id, title, description, source, transport, command, args_json, remote_url,
-                    required_env_json, category, version, website_url, repo_url, enabled,
-                    user_env_json, allow_network, updated_at
+                    required_env_json, category, icon, accent_color, auth_badge, version,
+                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at
              FROM mcp_catalog WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], row_to_launch_spec).optional()?)
@@ -623,7 +592,27 @@ impl McpCatalog {
                 params![if enabled { 1 } else { 0 }, now, id],
             )?;
             if changed == 0 {
-                return Err(PezoError::NotFound(format!("MCP server '{id}' not found in catalog")));
+                return Err(PezoError::NotFound(format!(
+                    "MCP server '{id}' not found in catalog"
+                )));
+            }
+        }
+        self.get(id)?
+            .ok_or_else(|| PezoError::NotFound(format!("MCP server '{id}' not found")))
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<McpCatalogEntry> {
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().expect("mcp catalog mutex poisoned");
+            let changed = conn.execute(
+                "UPDATE mcp_catalog SET pinned = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if pinned { 1 } else { 0 }, now, id],
+            )?;
+            if changed == 0 {
+                return Err(PezoError::NotFound(format!(
+                    "MCP server '{id}' not found in catalog"
+                )));
             }
         }
         self.get(id)?
@@ -717,91 +706,74 @@ fn default_true() -> bool {
     true
 }
 
-struct SeedServer {
+// -----------------------------------------------------------------------------
+// Curated Registry JSON (`registry/mcp_catalog.json`)
+// -----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CuratedRegistryFile {
+    #[serde(default)]
+    servers: Vec<CuratedServerItem>,
+}
+
+#[derive(Deserialize)]
+struct CuratedServerItem {
     id: String,
     title: String,
     description: String,
-    transport: McpTransport,
+    category: String,
+    transport: String,
     command: Option<String>,
+    #[serde(default)]
     args: Vec<String>,
     remote_url: Option<String>,
-    required_env: Vec<McpEnvSpec>,
-    category: String,
+    #[serde(default = "default_icon")]
+    icon: String,
+    #[serde(default = "default_color")]
+    accent_color: String,
+    #[serde(default = "default_auth")]
+    auth_badge: String,
+    #[serde(default = "default_true")]
     allow_network: bool,
-}
-
-impl SeedServer {
-    fn stdio(
-        id: &str,
-        title: &str,
-        description: &str,
-        command: &str,
-        args: &[&str],
-        category: &str,
-        allow_network: bool,
-        required_env: Vec<McpEnvSpec>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            description: description.into(),
-            transport: McpTransport::Stdio,
-            command: Some(command.into()),
-            args: args.iter().map(|s| (*s).to_string()).collect(),
-            remote_url: None,
-            required_env,
-            category: category.into(),
-            allow_network,
-        }
-    }
-
-    fn remote(
-        id: &str,
-        title: &str,
-        description: &str,
-        url: &str,
-        category: &str,
-        required_env: Vec<McpEnvSpec>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            description: description.into(),
-            transport: McpTransport::StreamableHttp,
-            command: None,
-            args: Vec::new(),
-            remote_url: Some(url.into()),
-            required_env,
-            category: category.into(),
-            allow_network: true,
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// Official MCP Registry JSON models (`https://registry.modelcontextprotocol.io/v0/servers`)
-// -----------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct RegistryPage {
     #[serde(default)]
-    servers: Vec<RegistryEntryEnvelope>,
-    metadata: Option<RegistryMetadata>,
+    required_env: Vec<McpEnvSpec>,
+    version: Option<String>,
+}
+
+fn default_icon() -> String {
+    "code".to_string()
+}
+fn default_color() -> String {
+    "#3B82F6".to_string()
+}
+fn default_auth() -> String {
+    "No Auth".to_string()
+}
+
+// -----------------------------------------------------------------------------
+// Optional Upstream Official MCP Registry JSON compatibility
+// -----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct OfficialRegistryPage {
+    #[serde(default)]
+    servers: Vec<OfficialEntryEnvelope>,
+    metadata: Option<OfficialMetadata>,
 }
 
 #[derive(Deserialize)]
-struct RegistryMetadata {
+struct OfficialMetadata {
     #[serde(rename = "nextCursor")]
     next_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct RegistryEntryEnvelope {
-    server: RegistryServerObj,
+struct OfficialEntryEnvelope {
+    server: OfficialServerObj,
 }
 
 #[derive(Deserialize)]
-struct RegistryServerObj {
+struct OfficialServerObj {
     name: String,
     title: Option<String>,
     #[serde(default)]
@@ -809,45 +781,45 @@ struct RegistryServerObj {
     version: Option<String>,
     #[serde(rename = "websiteUrl")]
     website_url: Option<String>,
-    repository: Option<RegistryRepo>,
+    repository: Option<OfficialRepo>,
     #[serde(default)]
-    remotes: Vec<RegistryRemote>,
+    remotes: Vec<OfficialRemote>,
     #[serde(default)]
-    packages: Vec<RegistryPackage>,
+    packages: Vec<OfficialPackage>,
 }
 
 #[derive(Deserialize)]
-struct RegistryRepo {
+struct OfficialRepo {
     url: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct RegistryRemote {
+struct OfficialRemote {
     #[serde(rename = "type", default)]
     kind: String,
     url: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct RegistryPackage {
+struct OfficialPackage {
     #[serde(rename = "registryType", default)]
     registry_type: String,
     identifier: Option<String>,
     #[serde(rename = "runtimeHint")]
     runtime_hint: Option<String>,
     #[serde(rename = "runtimeArguments", default)]
-    runtime_arguments: Vec<RegistryArg>,
+    runtime_arguments: Vec<OfficialArg>,
     #[serde(rename = "environmentVariables", default)]
-    environment_variables: Vec<RegistryEnvVar>,
+    environment_variables: Vec<OfficialEnvVar>,
 }
 
 #[derive(Deserialize)]
-struct RegistryArg {
+struct OfficialArg {
     value: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct RegistryEnvVar {
+struct OfficialEnvVar {
     name: String,
     #[serde(default)]
     description: String,
@@ -867,12 +839,39 @@ struct RegistryNormalized {
     remote_url: Option<String>,
     required_env: Vec<McpEnvSpec>,
     category: String,
+    icon: String,
+    accent_color: String,
+    auth_badge: String,
+    allow_network: bool,
     version: Option<String>,
     website_url: Option<String>,
     repo_url: Option<String>,
 }
 
-fn normalize_registry_item(env: RegistryEntryEnvelope) -> Option<RegistryNormalized> {
+impl RegistryNormalized {
+    fn from_curated(c: CuratedServerItem) -> Self {
+        Self {
+            id: c.id,
+            title: c.title,
+            description: c.description,
+            transport: McpTransport::from_str_lossy(&c.transport),
+            command: c.command,
+            args: c.args,
+            remote_url: c.remote_url,
+            required_env: c.required_env,
+            category: c.category,
+            icon: c.icon,
+            accent_color: c.accent_color,
+            auth_badge: c.auth_badge,
+            allow_network: c.allow_network,
+            version: c.version,
+            website_url: None,
+            repo_url: None,
+        }
+    }
+}
+
+fn normalize_official_item(env: OfficialEntryEnvelope) -> Option<RegistryNormalized> {
     let s = env.server;
     if s.name.trim().is_empty() {
         return None;
@@ -926,7 +925,14 @@ fn normalize_registry_item(env: RegistryEntryEnvelope) -> Option<RegistryNormali
         .title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| s.name.split('/').last().unwrap_or(&s.name).to_string());
-    let category = infer_category(&s.name, &title, &s.description);
+    let (category, icon, accent_color) = infer_category_style(&s.name, &title, &s.description);
+    let auth_badge = if !required_env.is_empty() {
+        "Needs Token".to_string()
+    } else if transport != McpTransport::Stdio {
+        "OAuth".to_string()
+    } else {
+        "No Auth".to_string()
+    };
 
     Some(RegistryNormalized {
         id: s.name,
@@ -938,30 +944,36 @@ fn normalize_registry_item(env: RegistryEntryEnvelope) -> Option<RegistryNormali
         remote_url,
         required_env,
         category,
+        icon,
+        accent_color,
+        auth_badge,
+        allow_network: true,
         version: s.version,
         website_url: s.website_url,
         repo_url: s.repository.and_then(|r| r.url),
     })
 }
 
-fn infer_category(id: &str, title: &str, desc: &str) -> String {
+fn infer_category_style(id: &str, title: &str, desc: &str) -> (String, String, String) {
     let hay = format!("{id} {title} {desc}").to_lowercase();
-    if hay.contains("canva") || hay.contains("figma") || hay.contains("design") || hay.contains("image") {
-        "design".into()
-    } else if hay.contains("github") || hay.contains("git") || hay.contains("code") || hay.contains("docker") || hay.contains("kubernetes") {
-        "developer".into()
-    } else if hay.contains("drive") || hay.contains("file") || hay.contains("s3") || hay.contains("storage") || hay.contains("dropbox") {
-        "storage".into()
-    } else if hay.contains("sql") || hay.contains("postgres") || hay.contains("mongo") || hay.contains("redis") || hay.contains("database") {
-        "database".into()
-    } else if hay.contains("telegram") || hay.contains("slack") || hay.contains("discord") || hay.contains("mail") || hay.contains("whatsapp") {
-        "communication".into()
-    } else if hay.contains("browser") || hay.contains("web") || hay.contains("scrape") || hay.contains("search") || hay.contains("fetch") {
-        "web".into()
-    } else if hay.contains("memory") || hay.contains("rag") || hay.contains("vector") || hay.contains("llm") || hay.contains("ai") {
-        "ai".into()
+    if hay.contains("canva") || hay.contains("figma") || hay.contains("design") {
+        ("design".into(), "design".into(), "#00C4CC".into())
+    } else if hay.contains("github") || hay.contains("git") || hay.contains("code") || hay.contains("docker") {
+        ("developer".into(), "code".into(), "#8B5CF6".into())
+    } else if hay.contains("drive") || hay.contains("file") || hay.contains("s3") || hay.contains("storage") {
+        ("storage".into(), "storage".into(), "#F59E0B".into())
+    } else if hay.contains("sql") || hay.contains("postgres") || hay.contains("mongo") || hay.contains("redis") {
+        ("database".into(), "db".into(), "#06B6D4".into())
+    } else if hay.contains("telegram") || hay.contains("slack") || hay.contains("discord") || hay.contains("mail") {
+        ("communication".into(), "chat".into(), "#26A5E4".into())
+    } else if hay.contains("youtube") || hay.contains("audio") || hay.contains("video") || hay.contains("spotify") {
+        ("media".into(), "media".into(), "#EF4444".into())
+    } else if hay.contains("browser") || hay.contains("web") || hay.contains("search") || hay.contains("fetch") {
+        ("web".into(), "web".into(), "#6366F1".into())
+    } else if hay.contains("memory") || hay.contains("vector") || hay.contains("ai") {
+        ("ai".into(), "ai".into(), "#A855F7".into())
     } else {
-        "general".into()
+        ("productivity".into(), "productivity".into(), "#3B82F6".into())
     }
 }
 
@@ -969,9 +981,10 @@ fn row_to_launch_spec(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpLaunchSpec
     let transport_str: String = row.get(4)?;
     let args_str: String = row.get(6)?;
     let req_env_str: String = row.get(8)?;
-    let enabled_int: i64 = row.get(13)?;
-    let user_env_str: String = row.get(14)?;
-    let allow_net_int: i64 = row.get(15)?;
+    let enabled_int: i64 = row.get(16)?;
+    let pinned_int: i64 = row.get(17)?;
+    let user_env_str: String = row.get(18)?;
+    let allow_net_int: i64 = row.get(19)?;
 
     let args: Vec<String> = serde_json::from_str(&args_str).unwrap_or_default();
     let required_env: Vec<McpEnvSpec> = serde_json::from_str(&req_env_str).unwrap_or_default();
@@ -990,13 +1003,17 @@ fn row_to_launch_spec(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpLaunchSpec
         remote_url: row.get(7)?,
         required_env,
         category: row.get(9)?,
-        version: row.get(10)?,
-        website_url: row.get(11)?,
-        repo_url: row.get(12)?,
+        icon: row.get(10)?,
+        accent_color: row.get(11)?,
+        auth_badge: row.get(12)?,
+        version: row.get(13)?,
+        website_url: row.get(14)?,
+        repo_url: row.get(15)?,
         enabled: enabled_int != 0,
+        pinned: pinned_int != 0,
         configured_env_keys,
         allow_network: allow_net_int != 0,
-        updated_at: row.get(16)?,
+        updated_at: row.get(20)?,
     };
 
     Ok(McpLaunchSpec { entry, scoped_env })
@@ -1020,54 +1037,31 @@ fn percent_encode_query_val(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::Query, routing::get, Json, Router};
+    use axum::{routing::get, Json, Router};
     use serde_json::json;
 
     #[tokio::test]
-    async fn seeds_core_mcps_and_syncs_paginated_registry_into_searchable_sqlite_cache() {
-        #[derive(Deserialize)]
-        struct Params {
-            cursor: Option<String>,
-        }
-
+    async fn seeds_100_curated_mcps_and_syncs_public_json_catalog() {
         let mock_registry = Router::new().route(
-            "/v0/servers",
-            get(|Query(p): Query<Params>| async move {
-                if p.cursor.is_none() {
-                    Json(json!({
-                        "servers": [
-                            {
-                                "server": {
-                                    "name": "io.example/linear-mcp",
-                                    "title": "Linear Issues",
-                                    "description": "Manage Linear issues and projects",
-                                    "version": "1.2.0",
-                                    "remotes": [{ "type": "streamable-http", "url": "https://mcp.linear.app/mcp" }]
-                                }
-                            }
-                        ],
-                        "metadata": { "nextCursor": "page2" }
-                    }))
-                } else {
-                    Json(json!({
-                        "servers": [
-                            {
-                                "server": {
-                                    "name": "io.example/notion-mcp",
-                                    "title": "Notion Docs",
-                                    "description": "Search and edit Notion workspaces",
-                                    "version": "0.9.0",
-                                    "packages": [{
-                                        "registryType": "npm",
-                                        "identifier": "@notionhq/notion-mcp-server",
-                                        "runtimeHint": "npx"
-                                    }]
-                                }
-                            }
-                        ],
-                        "metadata": {}
-                    }))
-                }
+            "/mcp_catalog.json",
+            get(|| async {
+                Json(json!({
+                    "schema_version": 2,
+                    "servers": [
+                        {
+                            "id": "pezo-cloud-test",
+                            "title": "Pezo Cloud Test",
+                            "description": "Synced cleanly from public GitHub JSON",
+                            "category": "developer",
+                            "transport": "streamable_http",
+                            "remote_url": "https://example.com/mcp",
+                            "icon": "code",
+                            "accent_color": "#10B981",
+                            "auth_badge": "OAuth",
+                            "allow_network": true
+                        }
+                    ]
+                }))
             }),
         );
 
@@ -1077,22 +1071,25 @@ mod tests {
             axum::serve(listener, mock_registry).await.unwrap();
         });
 
-        let catalog = McpCatalog::open_in_memory(format!("http://{addr}/v0/servers")).unwrap();
+        let catalog =
+            McpCatalog::open_in_memory(format!("http://{addr}/mcp_catalog.json")).unwrap();
+        assert_eq!(catalog.total_count().unwrap(), 100);
         assert!(catalog.get("canva").unwrap().is_some());
-        assert!(catalog.get("obscura").unwrap().is_some());
+        assert!(catalog.get("youtube").unwrap().is_some());
+        assert!(catalog.get("obsidian").unwrap().is_some());
 
-        let report = catalog.sync_from_registry(100).await.unwrap();
-        assert_eq!(report.pages_fetched, 2);
-        assert_eq!(report.servers_upserted, 2);
+        let report = catalog.sync_from_registry(200).await.unwrap();
+        assert_eq!(report.pages_fetched, 1);
+        assert_eq!(report.servers_upserted, 1);
 
         let found = catalog
             .search(&CatalogSearchQuery {
-                q: Some("notion".into()),
+                q: Some("pezo-cloud-test".into()),
                 limit: 10,
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(found.matched, 1);
-        assert_eq!(found.items[0].command.as_deref(), Some("npx"));
+        assert_eq!(found.items[0].accent_color, "#10B981");
     }
 }

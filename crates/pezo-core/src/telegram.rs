@@ -117,6 +117,66 @@ impl TelegramBot {
         })
     }
 
+    /// Tests bot token validity via Telegram `getMe` (used by the Keys screen Test Connection button).
+    pub async fn test_connection(
+        &self,
+        token_override: Option<&str>,
+    ) -> crate::llm::ProviderTestResult {
+        let start = std::time::Instant::now();
+        let token = token_override
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.resolve_bot_token());
+
+        let Some(tok) = token else {
+            return crate::llm::ProviderTestResult {
+                ok: false,
+                provider: "telegram".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: "Missing TELEGRAM_BOT_TOKEN".into(),
+            };
+        };
+
+        let url = format!("{}/bot{tok}/getMe", self.api_base_url.trim_end_matches('/'));
+        match self.http.get(&url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let latency_ms = start.elapsed().as_millis() as u64;
+                if let Ok(body) = resp.json::<Value>().await {
+                    if status.is_success() && body["ok"].as_bool() == Some(true) {
+                        let uname = body["result"]["username"].as_str().unwrap_or("bot");
+                        return crate::llm::ProviderTestResult {
+                            ok: true,
+                            provider: "telegram".into(),
+                            latency_ms,
+                            message: format!("Connected @{uname} ({latency_ms}ms)"),
+                        };
+                    }
+                    let desc = body["description"].as_str().unwrap_or("Unauthorized");
+                    return crate::llm::ProviderTestResult {
+                        ok: false,
+                        provider: "telegram".into(),
+                        latency_ms,
+                        message: format!("HTTP {status}: {desc}"),
+                    };
+                }
+                crate::llm::ProviderTestResult {
+                    ok: false,
+                    provider: "telegram".into(),
+                    latency_ms,
+                    message: format!("HTTP {status}"),
+                }
+            }
+            Err(err) => crate::llm::ProviderTestResult {
+                ok: false,
+                provider: "telegram".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                message: format!("Network error: {err}"),
+            },
+        }
+    }
+
     /// Sends a message with optional inline keyboard buttons to the configured Telegram chat.
     pub async fn send_message(
         &self,
@@ -499,6 +559,7 @@ mod tests {
                     "next_task_proposal": "Check workspace status"
                 }"#
                 .into(),
+                thinking: None,
                 provider: ProviderKind::Mock,
                 model: "mock".into(),
                 fallback_used: false,
@@ -507,6 +568,19 @@ mod tests {
 
         fn provider_statuses(&self) -> Vec<ProviderStatus> {
             vec![]
+        }
+
+        async fn test_provider(
+            &self,
+            provider: ProviderKind,
+            _key_override: Option<&str>,
+        ) -> crate::llm::ProviderTestResult {
+            crate::llm::ProviderTestResult {
+                ok: true,
+                provider: provider.to_string(),
+                latency_ms: 1,
+                message: "ok".into(),
+            }
         }
     }
 

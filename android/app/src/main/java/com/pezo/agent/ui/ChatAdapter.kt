@@ -1,8 +1,12 @@
 package com.pezo.agent.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
 import com.pezo.agent.databinding.ItemChatMessageBinding
 
@@ -11,7 +15,10 @@ data class ChatMessageItem(
     val sender: String,
     val text: String,
     val isAgent: Boolean,
+    val thinking: String? = null,
+    val modelMeta: String? = null,
     val pendingApprovalId: String? = null,
+    var thinkingExpanded: Boolean = false,
 )
 
 class ChatAdapter(
@@ -27,6 +34,12 @@ class ChatAdapter(
         notifyItemInserted(items.lastIndex)
     }
 
+    fun replaceAll(newItems: List<ChatMessageItem>) {
+        items.clear()
+        items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val binding = ItemChatMessageBinding.inflate(
             LayoutInflater.from(parent.context),
@@ -38,24 +51,62 @@ class ChatAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val msg = items[position]
-        holder.binding.tvSender.text = msg.sender
-        holder.binding.tvMessage.text = msg.text
+        val b = holder.binding
 
-        val showActions = msg.isAgent || msg.pendingApprovalId != null
-        holder.binding.rowActions.visibility = if (showActions) View.VISIBLE else View.GONE
+        if (!msg.isAgent) {
+            b.userBubble.visibility = View.VISIBLE
+            b.agentBubble.visibility = View.GONE
+            b.tvUserMessage.text = msg.text
+            return
+        }
 
-        holder.binding.btnReadAloud.visibility = if (msg.isAgent) View.VISIBLE else View.GONE
-        holder.binding.btnReadAloud.setOnClickListener { onReadAloud(msg) }
+        b.userBubble.visibility = View.GONE
+        b.agentBubble.visibility = View.VISIBLE
+        b.tvAgentLabel.text = msg.sender
+        b.tvAgentMessage.text = msg.text
+        b.tvModelMeta.text = msg.modelMeta.orEmpty()
+        b.tvModelMeta.visibility = if (msg.modelMeta.isNullOrBlank()) View.GONE else View.VISIBLE
+
+        val thinking = msg.thinking?.trim()
+        if (!thinking.isNullOrEmpty()) {
+            b.thinkingCard.visibility = View.VISIBLE
+            b.tvThinkingBody.text = thinking
+            renderThinkingExpanded(b, msg.thinkingExpanded)
+            b.thinkingCard.setOnClickListener {
+                msg.thinkingExpanded = !msg.thinkingExpanded
+                renderThinkingExpanded(b, msg.thinkingExpanded)
+            }
+        } else {
+            b.thinkingCard.visibility = View.GONE
+            b.thinkingCard.setOnClickListener(null)
+        }
+
+        b.btnCopy.setOnClickListener { v ->
+            val cm = v.context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Pezo reply", msg.text))
+            Toast.makeText(v.context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+        }
+
+        b.btnReadAloud.setOnClickListener { onReadAloud(msg) }
 
         val approvalId = msg.pendingApprovalId
         if (approvalId != null) {
-            holder.binding.btnApprove.visibility = View.VISIBLE
-            holder.binding.btnReject.visibility = View.VISIBLE
-            holder.binding.btnApprove.setOnClickListener { onApprove(approvalId) }
-            holder.binding.btnReject.setOnClickListener { onReject(approvalId) }
+            b.btnApprove.visibility = View.VISIBLE
+            b.btnReject.visibility = View.VISIBLE
+            b.btnApprove.setOnClickListener { onApprove(approvalId) }
+            b.btnReject.setOnClickListener { onReject(approvalId) }
         } else {
-            holder.binding.btnApprove.visibility = View.GONE
-            holder.binding.btnReject.visibility = View.GONE
+            b.btnApprove.visibility = View.GONE
+            b.btnReject.visibility = View.GONE
+        }
+    }
+
+    private fun renderThinkingExpanded(b: ItemChatMessageBinding, expanded: Boolean) {
+        b.tvThinkingBody.visibility = if (expanded) View.VISIBLE else View.GONE
+        b.tvThinkingHeader.text = if (expanded) {
+            "Thinking… (tap to collapse)"
+        } else {
+            "Thinking… (tap to expand)"
         }
     }
 

@@ -18,14 +18,19 @@ data class McpServerItem(
     val description: String,
     val transport: String,
     val category: String,
-    val enabled: Boolean,
-    val source: String,
+    val icon: String = "code",
+    val accentColor: String = "#3B82F6",
+    val authBadge: String = "No Auth",
+    val enabled: Boolean = false,
+    val pinned: Boolean = false,
+    val source: String = "curated",
 )
 
 data class McpCatalogPage(
     val totalCatalog: Int,
     val enabledCount: Int,
     val matched: Int,
+    val categories: List<String>,
     val items: List<McpServerItem>,
 )
 
@@ -34,6 +39,31 @@ data class McpToggleResponse(
     val enabled: Boolean,
     val pid: Int?,
     val activeToolCount: Int,
+)
+
+data class ModelPresetItem(
+    val id: String,
+    val label: String,
+    val provider: String,
+    val supportsThinking: Boolean,
+    val badge: String,
+)
+
+data class ChatResponse(
+    val reply: String,
+    val thinking: String?,
+    val provider: String,
+    val model: String,
+    val fallbackUsed: Boolean,
+    val recalledMemories: Int,
+    val activeMcpTools: Int,
+)
+
+data class ProviderTestResponse(
+    val ok: Boolean,
+    val provider: String,
+    val latencyMs: Long,
+    val message: String,
 )
 
 data class TaskResult(

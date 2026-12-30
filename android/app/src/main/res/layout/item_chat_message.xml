@@ -1,62 +1,212 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/msgRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="10dp"
-    android:background="#1B2438"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/tvSender"
+    <!-- User Bubble Container (Right / End Aligned) -->
+    <LinearLayout
+        android:id="@+id/userBubble"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textColor="#60A5FA"
-        android:textSize="12sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/tvMessage"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textColor="#F1F5F9"
-        android:textSize="15sp" />
-
-    <LinearLayout
-        android:id="@+id/rowActions"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal"
+        android:layout_gravity="end"
+        android:layout_marginStart="56dp"
+        android:background="@drawable/bg_bubble_user"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
         android:visibility="gone">
 
-        <Button
-            android:id="@+id/btnReadAloud"
-            style="@style/Widget.Material3.Button.TextButton"
+        <TextView
+            android:id="@+id/tvUserMessage"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/read_aloud"
-            android:textSize="12sp" />
+            android:lineSpacingExtra="2dp"
+            android:textColor="#FFFFFF"
+            android:textDirection="anyRtl"
+            android:textSize="15sp" />
+    </LinearLayout>
 
-        <Button
-            android:id="@+id/btnApprove"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="@string/approve"
-            android:textSize="12sp"
-            android:visibility="gone" />
+    <!-- Agent Bubble Container (Left / Start Aligned) -->
+    <LinearLayout
+        android:id="@+id/agentBubble"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="start"
+        android:layout_marginEnd="28dp"
+        android:background="@drawable/bg_bubble_agent"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
 
-        <Button
-            android:id="@+id/btnReject"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
+        <!-- Header: Pezo badge + Model tag -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:text="@string/reject"
-            android:textSize="12sp"
-            android:visibility="gone" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="Pezo"
+                android:src="@drawable/ic_sparkle" />
+
+            <TextView
+                android:id="@+id/tvAgentLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="Pezo"
+                android:textColor="@color/pezo_accent"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvModelMeta"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/pezo_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Collapsible Thinking / Reasoning Card -->
+        <LinearLayout
+            android:id="@+id/thinkingCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_thinking_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:contentDescription="Thinking"
+                    android:src="@drawable/ic_brain" />
+
+                <TextView
+                    android:id="@+id/tvThinkingHeader"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Thinking… (tap to expand)"
+                    android:textColor="#C084FC"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <ImageView
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:contentDescription="Expand"
+                    android:src="@drawable/ic_chevron_down" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvThinkingBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/pezo_text_secondary"
+                android:textDirection="anyRtl"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Main Agent Reply Text -->
+        <TextView
+            android:id="@+id/tvAgentMessage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:lineSpacingExtra="3dp"
+            android:textColor="@color/pezo_text_primary"
+            android:textDirection="anyRtl"
+            android:textIsSelectable="true"
+            android:textSize="15sp" />
+
+        <!-- Action Row: Copy + Speaker Read Aloud + Optional Safety Gate Approve/Reject -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnCopy"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_icon_circle_muted"
+                android:contentDescription="Copy"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_copy"
+                app:tint="@color/pezo_text_secondary" />
+
+            <ImageButton
+                android:id="@+id/btnReadAloud"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_icon_circle_muted"
+                android:contentDescription="Read Aloud"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_volume_up"
+                app:tint="@color/pezo_accent" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnApprove"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/approve"
+                android:textSize="12sp"
+                android:visibility="gone"
+                app:backgroundTint="@color/pezo_success"
+                app:cornerRadius="10dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnReject"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/reject"
+                android:textColor="@color/pezo_danger"
+                android:textSize="12sp"
+                android:visibility="gone"
+                app:cornerRadius="10dp"
+                app:strokeColor="@color/pezo_danger" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

@@ -3,16 +3,17 @@ package com.pezo.agent.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
-import android.widget.LinearLayout
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.chip.Chip
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.api.McpServerItem
@@ -25,8 +26,8 @@ import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var binding: ActivityMainBinding
-    private lateinit var adapter: ChatAdapter
+    internal lateinit var binding: ActivityMainBinding
+    internal lateinit var adapter: ChatAdapter
     private lateinit var voiceController: VoiceController
 
     private val app get() = application as PezoApp
@@ -36,7 +37,11 @@ class MainActivity : AppCompatActivity() {
             if (granted) {
                 toggleVoiceRecording()
             } else {
-                Toast.makeText(this, "Microphone permission is required for voice input", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "Microphone permission is required for voice input",
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
         }
 
@@ -48,23 +53,31 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // CRITICAL: prevent status bar & navigation bar / IME overlap across Android 8–15
+        applySafeSystemBarInsets(binding.topBarContainer, binding.composerContainer)
+
         voiceController = VoiceController(this)
         setupChatList()
         setupClickListeners()
+        refreshModelPill()
         requestNotificationPermissionIfNeeded()
 
-        // Ensure background survival (Foreground Service + 15-min WorkManager checkpoint sync)
-        PezoForegroundService.start(this)
-        PezoCheckpointWorker.schedulePeriodic(this)
+        // Background survival (Foreground Service + 15-min WorkManager checkpoint sync)
+        runCatching {
+            PezoForegroundService.start(this)
+            PezoCheckpointWorker.schedulePeriodic(this)
+        }
 
         appendAgentMessage(
-            "أهلاً! أنا Pezo v0.3. يمكنك تشغيل/إيقاف أي MCP من الشريط العلوي، أو التحدث بالمايك (عربي/English)، أو سماع الردود صوتياً.",
+            text = "أهلاً! أنا Pezo v0.4.\nاختر الموديل ومستوى التفكير من الأعلى، أضف مفاتيح API من أيقونة المفتاح، أو افتح أدوات MCP من زر الأدوات أسفل الشاشة.",
+            modelMeta = "Pezo Core • Ready",
         )
     }
 
     override fun onResume() {
         super.onResume()
-        refreshHealthAndQuickMcpBar()
+        refreshModelPill()
+        refreshHealthAndActiveMcps()
     }
 
     override fun onDestroy() {
@@ -83,6 +96,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupClickListeners() {
+        binding.btnModelPicker.setOnClickListener {
+            ModelPickerBottomSheet {
+                refreshModelPill()
+            }.show(supportFragmentManager, "model_picker")
+        }
+        binding.btnToolsDrawer.setOnClickListener {
+            McpDrawerBottomSheet {
+                refreshHealthAndActiveMcps()
+            }.show(supportFragmentManager, "mcp_drawer")
+        }
         binding.btnMcpSettings.setOnClickListener {
             startActivity(Intent(this, McpSettingsActivity::class.java))
         }
@@ -93,7 +116,7 @@ class MainActivity : AppCompatActivity() {
             val prompt = binding.etPrompt.text.toString().trim()
             if (prompt.isNotEmpty()) {
                 binding.etPrompt.text.clear()
-                sendGoal(prompt)
+                sendPrompt(prompt)
             }
         }
         binding.btnMic.setOnClickListener {
@@ -109,88 +132,146 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshHealthAndQuickMcpBar() {
+    internal fun refreshModelPill() {
+        val model = app.keyStore.getSelectedModel()
+        val thinking = app.keyStore.getThinkingEffort()
+        binding.tvSelectedModel.text = ModelPickerBinder.displayModelName(model)
+        binding.tvThinkingBadge.text = ModelPickerBinder.displayThinkingLabel(thinking)
+    }
+
+    private fun refreshHealthAndActiveMcps() {
         lifecycleScope.launch {
             runCatching { app.api.getHealth() }
                 .onSuccess { h ->
+                    val provider = app.keyStore.getSelectedProvider().uppercase()
                     binding.tvStatus.text =
-                        "Core v${h.version} • Brain: ${h.nodes} nodes • MCPs: ${h.activeSandboxes} active / ${h.totalMcpCatalog}"
+                        "v${h.version} • $provider • Brain: ${h.nodes} nodes • ${h.activeSandboxes} active MCPs"
                 }
                 .onFailure {
                     binding.tvStatus.text =
-                        "Offline (${app.keyStore.getBaseUrl()}) — start pezo serve"
+                        "Core starting on ${app.keyStore.getBaseUrl()}…"
                 }
 
-            runCatching { app.api.searchMcpCatalog(limit = 12) }
-                .onSuccess { page -> renderQuickMcpToggles(page.items) }
+            // Only show the user's enabled/pinned MCPs as quick chips in the chat bar
+            runCatching { app.api.searchMcpCatalog(pinnedOrEnabledOnly = true, limit = 12) }
+                .onSuccess { page -> renderActiveMcpChips(page.items) }
+                .onFailure { binding.activeMcpStripScroll.visibility = View.GONE }
         }
     }
 
-    private fun renderQuickMcpToggles(servers: List<McpServerItem>) {
-        val bar = binding.mcpQuickToggleBar
-        bar.removeAllViews()
+    internal fun renderActiveMcpChips(servers: List<McpServerItem>) {
+        val group = binding.chipGroupActiveMcps
+        group.removeAllViews()
+        if (servers.isEmpty()) {
+            binding.activeMcpStripScroll.visibility = View.GONE
+            return
+        }
+        binding.activeMcpStripScroll.visibility = View.VISIBLE
         for (srv in servers) {
-            val sw = SwitchCompat(this).apply {
+            val chip = Chip(this).apply {
                 text = srv.title
-                setTextColor(0xFFE2E8F0.toInt())
-                textSize = 12f
+                isCheckable = true
                 isChecked = srv.enabled
-                setPadding(16, 6, 16, 6)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = 12 }
-                setOnCheckedChangeListener { buttonView, isChecked ->
-                    buttonView.isEnabled = false
+                chipBackgroundColor = ColorStateList.valueOf(
+                    if (srv.enabled) 0xFF1E3A5F.toInt() else 0xFF1E293B.toInt(),
+                )
+                setTextColor(0xFFF1F5F9.toInt())
+                chipStrokeColor = ColorStateList.valueOf(McpIconResolver.parseAccentColor(srv.accentColor))
+                chipStrokeWidth = resources.displayMetrics.density * 1f
+                setOnCheckedChangeListener { btn, checked ->
+                    btn.isEnabled = false
                     lifecycleScope.launch {
-                        runCatching { app.api.toggleMcp(srv.id, isChecked) }
+                        runCatching { app.api.toggleMcp(srv.id, checked) }
                             .onSuccess { res ->
-                                val stateLabel = if (res.enabled) "ON" else "OFF"
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "${srv.title}: $stateLabel (active tools: ${res.activeToolCount})",
+                                    "${srv.title}: ${if (res.enabled) "ON" else "OFF"}",
                                     Toast.LENGTH_SHORT,
                                 ).show()
-                                refreshHealthAndQuickMcpBar()
+                                refreshHealthAndActiveMcps()
                             }
                             .onFailure { err ->
-                                buttonView.setOnCheckedChangeListener(null)
-                                buttonView.isChecked = !isChecked
+                                btn.setOnCheckedChangeListener(null)
+                                btn.isChecked = !checked
                                 Toast.makeText(
                                     this@MainActivity,
                                     "Toggle failed: ${err.message}",
                                     Toast.LENGTH_LONG,
                                 ).show()
-                                refreshHealthAndQuickMcpBar()
                             }
-                        buttonView.isEnabled = true
+                        btn.isEnabled = true
                     }
                 }
             }
-            bar.addView(sw)
+            group.addView(chip)
         }
     }
 
-    private fun sendGoal(goal: String) {
-        appendUserMessage(goal)
+    private fun sendPrompt(prompt: String) {
+        appendUserMessage(prompt)
         binding.btnSend.isEnabled = false
+        val provider = app.keyStore.getSelectedProvider()
+        val model = app.keyStore.getSelectedModel()
+        val thinking = app.keyStore.getThinkingEffort()
+
         lifecycleScope.launch {
-            runCatching { app.api.runTask(goal) }
-                .onSuccess { res ->
-                    val reply = buildString {
-                        append(res.summary)
-                        if (!res.nextTaskProposal.isNullOrBlank()) {
-                            append("\n\nNext suggestion: ").append(res.nextTaskProposal)
+            if (prompt.startsWith("/task ", ignoreCase = true)) {
+                val goal = prompt.removePrefix("/task ").trim()
+                runCatching { app.api.runTask(goal) }
+                    .onSuccess { res ->
+                        val reply = buildString {
+                            append(res.summary)
+                            if (!res.nextTaskProposal.isNullOrBlank()) {
+                                append("\n\nNext suggestion: ").append(res.nextTaskProposal)
+                            }
                         }
+                        appendAgentMessage(
+                            text = reply,
+                            modelMeta = "Autonomous Task • ${res.status}",
+                            pendingApprovalId = res.pendingApprovalId,
+                        )
+                        refreshHealthAndActiveMcps()
                     }
-                    appendAgentMessage(reply, res.pendingApprovalId)
-                    refreshHealthAndQuickMcpBar()
-                }
-                .onFailure { err ->
-                    appendAgentMessage("Error: ${err.message}")
-                }
+                    .onFailure { err -> appendReadableError(err) }
+            } else {
+                runCatching { app.api.chat(prompt, provider, model, thinking) }
+                    .onSuccess { res ->
+                        val meta = buildString {
+                            append(res.provider.uppercase())
+                            append(" • ")
+                            append(ModelPickerBinder.displayModelName(res.model))
+                            if (res.fallbackUsed) append(" (fallback)")
+                            if (res.activeMcpTools > 0) append(" • ${res.activeMcpTools} MCP tools")
+                        }
+                        appendAgentMessage(
+                            text = res.reply,
+                            thinking = res.thinking,
+                            modelMeta = meta,
+                        )
+                        refreshHealthAndActiveMcps()
+                    }
+                    .onFailure { err -> appendReadableError(err) }
+            }
             binding.btnSend.isEnabled = true
         }
+    }
+
+    private fun appendReadableError(err: Throwable) {
+        val raw = err.message ?: "Unknown error"
+        val hint = if (
+            raw.contains("No LLM API keys", ignoreCase = true) ||
+            raw.contains("not configured", ignoreCase = true) ||
+            raw.contains("401") ||
+            raw.contains("403")
+        ) {
+            "\n\nاضغط على أيقونة المفتاح (🔑) أعلى اليمين لإضافة مفتاح Gemini أو NVIDIA NIM أو Groq واضغط Test Connection للتحقق."
+        } else {
+            ""
+        }
+        appendAgentMessage(
+            text = "⚠️ تعذر إتمام الطلب:\n$raw$hint",
+            modelMeta = "Connection / Auth Error",
+        )
     }
 
     private fun handleApproval(approvalId: String, approve: Boolean) {
@@ -198,17 +279,19 @@ class MainActivity : AppCompatActivity() {
             runCatching { app.api.decideApproval(approvalId, approve) }
                 .onSuccess { resumed ->
                     if (approve && resumed != null) {
-                        appendAgentMessage("Approved & resumed: ${resumed.summary}", resumed.pendingApprovalId)
+                        appendAgentMessage(
+                            text = "Approved & resumed: ${resumed.summary}",
+                            modelMeta = "Safety Gate",
+                            pendingApprovalId = resumed.pendingApprovalId,
+                        )
                     } else if (approve) {
-                        appendAgentMessage("Approved action ($approvalId).")
+                        appendAgentMessage("Approved action ($approvalId).", modelMeta = "Safety Gate")
                     } else {
-                        appendAgentMessage("Rejected action ($approvalId).")
+                        appendAgentMessage("Rejected action ($approvalId).", modelMeta = "Safety Gate")
                     }
-                    refreshHealthAndQuickMcpBar()
+                    refreshHealthAndActiveMcps()
                 }
-                .onFailure { err ->
-                    appendAgentMessage("Approval error: ${err.message}")
-                }
+                .onFailure { err -> appendReadableError(err) }
         }
     }
 
@@ -216,14 +299,21 @@ class MainActivity : AppCompatActivity() {
         if (!voiceController.isRecording) {
             runCatching { voiceController.startRecording() }
                 .onSuccess {
-                    binding.btnMic.text = getString(R.string.mic_stop)
-                    Toast.makeText(this, "Listening (عربي / English)… tap Stop when done", Toast.LENGTH_SHORT).show()
+                    binding.btnMic.setImageResource(R.drawable.ic_stop)
+                    binding.btnMic.imageTintList = ColorStateList.valueOf(0xFFF87171.toInt())
+                    Toast.makeText(
+                        this,
+                        "Listening (عربي / English)… tap Stop when done",
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
                 .onFailure { err ->
                     Toast.makeText(this, "Mic error: ${err.message}", Toast.LENGTH_LONG).show()
                 }
         } else {
-            binding.btnMic.text = getString(R.string.mic_record)
+            binding.btnMic.setImageResource(R.drawable.ic_mic)
+            binding.btnMic.imageTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.pezo_text_primary))
             val audioBytes = voiceController.stopRecordingAndReadBytes()
             if (audioBytes == null || audioBytes.isEmpty()) {
                 Toast.makeText(this, "No audio recorded", Toast.LENGTH_SHORT).show()
@@ -262,13 +352,20 @@ class MainActivity : AppCompatActivity() {
         binding.rvChat.scrollToPosition(adapter.itemCount - 1)
     }
 
-    private fun appendAgentMessage(text: String, pendingApprovalId: String? = null) {
+    private fun appendAgentMessage(
+        text: String,
+        thinking: String? = null,
+        modelMeta: String? = null,
+        pendingApprovalId: String? = null,
+    ) {
         adapter.append(
             ChatMessageItem(
                 id = UUID.randomUUID().toString(),
                 sender = "Pezo",
                 text = text,
                 isAgent = true,
+                thinking = thinking,
+                modelMeta = modelMeta,
                 pendingApprovalId = pendingApprovalId,
             ),
         )

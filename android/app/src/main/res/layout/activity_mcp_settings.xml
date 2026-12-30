@@ -1,66 +1,118 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootMcpStore"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0F141F"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:background="@color/pezo_bg"
+    android:orientation="vertical">
 
+    <!-- Top AppBar with Back Arrow + Update Catalog Action (Status bar inset applied dynamically) -->
+    <LinearLayout
+        android:id="@+id/mcpAppBarContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/pezo_surface"
+        android:elevation="4dp"
+        android:orientation="vertical">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbarMcp"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            app:navigationIcon="@drawable/ic_arrow_back"
+            app:navigationIconTint="@color/pezo_text_primary"
+            app:title="@string/mcp_store_title"
+            app:titleTextColor="@color/pezo_text_primary">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSyncCatalog"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_gravity="end"
+                android:layout_marginEnd="12dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/update_catalog"
+                android:textSize="12sp"
+                app:icon="@drawable/ic_sync"
+                app:iconSize="16dp" />
+        </com.google.android.material.appbar.MaterialToolbar>
+    </LinearLayout>
+
+    <!-- Search Bar + Summary -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="6dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_search_input"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="Search"
+                android:src="@drawable/ic_search" />
+
+            <EditText
+                android:id="@+id/etMcpSearch"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:hint="Search 100 curated MCPs (Canva, GitHub, YouTube…)"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textColor="@color/pezo_text_primary"
+                android:textColorHint="@color/pezo_text_muted"
+                android:textSize="14sp" />
+        </LinearLayout>
 
         <TextView
-            android:layout_width="0dp"
+            android:id="@+id/tvCatalogSummary"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/mcp_settings_title"
-            android:textColor="#FFFFFF"
-            android:textSize="18sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btnSyncCatalog"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/sync_registry" />
+            android:layout_marginTop="6dp"
+            android:text="100 curated MCP integrations"
+            android:textColor="@color/pezo_text_secondary"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvCatalogSummary"
+    <!-- Category Filter Chips -->
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textColor="#94A3B8"
-        android:textSize="12sp" />
+        android:paddingHorizontal="14dp"
+        android:paddingBottom="8dp"
+        android:scrollbars="none">
 
-    <EditText
-        android:id="@+id/etMcpSearch"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:background="#1E293B"
-        android:hint="Search 1000+ MCPs (Canva, GitHub, Drive, Obscura…)"
-        android:inputType="text"
-        android:padding="10dp"
-        android:textColor="#FFFFFF"
-        android:textColorHint="#94A3B8" />
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupCategories"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            app:selectionRequired="true"
+            app:singleLine="true"
+            app:singleSelection="true" />
+    </HorizontalScrollView>
 
-    <androidx.appcompat.widget.SwitchCompat
-        android:id="@+id/swEnabledOnly"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="Show enabled only"
-        android:textColor="#CBD5E1" />
-
+    <!-- MCP Cards RecyclerView (Bottom nav inset applied dynamically) -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvMcpCatalog"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:clipToPadding="true"
+        android:paddingHorizontal="14dp"
+        android:paddingBottom="16dp" />
 </LinearLayout>
