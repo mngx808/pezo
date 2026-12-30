@@ -259,7 +259,7 @@ impl McpSandboxManager {
             sandbox_root: cfg.sandbox_root.clone(),
             max_memory_mb: cfg.max_memory_mb,
             call_timeout: Duration::from_secs(cfg.call_timeout_secs.clamp(5, 120)),
-            bwrap_path: find_binary_on_path("bwrap"),
+            bwrap_path: detect_working_bwrap(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -841,6 +841,20 @@ fn find_binary_on_path(bin: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn detect_working_bwrap() -> Option<PathBuf> {
+    let bwrap = find_binary_on_path("bwrap")?;
+    let probe = std::process::Command::new(&bwrap)
+        .args(["--ro-bind", "/", "/", "--unshare-pid", "--", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match probe {
+        Ok(status) if status.success() => Some(bwrap),
+        _ => None,
+    }
 }
 
 #[cfg(unix)]
