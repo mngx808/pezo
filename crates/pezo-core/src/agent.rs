@@ -8,6 +8,7 @@ use crate::brain::{ActivatedNode, Brain, CheckpointInput, NewNode, TaskRecord};
 use crate::config::MAX_STEP_RETRIES;
 use crate::error::{PezoError, Result};
 use crate::llm::{ChatMessage, LlmClient, LlmRequest, LlmRole};
+use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::{ApprovalDecision, ApprovalPolicy, SafetyGate};
 use crate::state::{PortableState, StateStore};
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
@@ -52,7 +53,7 @@ pub struct StepOutcome {
 }
 
 /// Core autonomous execution loop enforcing Neural Memory Recall,
-/// Checkpoint & Resume, Safety Gate approval, and the hard 3-retry limit.
+/// Checkpoint & Resume, Safety Gate approval, isolated MCP dispatch, and the hard 3-retry limit.
 #[derive(Clone)]
 pub struct AgentEngine {
     brain: Brain,
@@ -60,6 +61,7 @@ pub struct AgentEngine {
     llm: Arc<dyn LlmClient>,
     tools: ToolExecutor,
     safety: SafetyGate,
+    mcp: Option<Arc<McpSandboxManager>>,
 }
 
 impl AgentEngine {
@@ -76,7 +78,17 @@ impl AgentEngine {
             llm,
             tools,
             safety,
+            mcp: None,
         }
+    }
+
+    pub fn with_mcp(mut self, mcp: Arc<McpSandboxManager>) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
+    pub fn mcp(&self) -> Option<&Arc<McpSandboxManager>> {
+        self.mcp.as_ref()
     }
 
     pub fn brain(&self) -> &Brain {
@@ -197,6 +209,28 @@ impl AgentEngine {
                 }
             }
         }
+        self.dispatch_tool(call).await
+    }
+
+    async fn dispatch_tool(&self, call: &ToolCall) -> Result<ToolOutput> {
+        if let ToolCall::McpCall {
+            server_id,
+            tool_name,
+            arguments,
+        } = call
+        {
+            let mcp = self.mcp.as_ref().ok_or_else(|| {
+                PezoError::Mcp("MCP sandbox manager is not attached to AgentEngine".into())
+            })?;
+            let data = mcp
+                .call_tool(server_id, tool_name, arguments.clone())
+                .await?;
+            return Ok(ToolOutput {
+                tool: format!("mcp:{server_id}/{tool_name}"),
+                summary: format!("MCP tool '{server_id}/{tool_name}' executed in isolated sandbox"),
+                data,
+            });
+        }
         self.tools.execute(call).await
     }
 
@@ -216,27 +250,34 @@ impl AgentEngine {
                 .join("\n")
         };
 
-        let system_prompt = r#"You are Pezo, a lightweight autonomous agent planner.
+        let mcp_tools_section = match &self.mcp {
+            Some(mgr) => mgr.active_tools_prompt_section().await,
+            None => String::new(),
+        };
+
+        let system_prompt = format!(
+            r#"You are Pezo, a lightweight autonomous agent planner.
 Return ONLY valid JSON matching this schema (no extra prose):
-{
+{{
   "summary": "short plan summary",
   "steps": [
-    {
+    {{
       "name": "step title",
       "description": "what this step achieves",
-      "action": { "tool": "read_file", "path": "..." }
-    }
+      "action": {{ "tool": "read_file", "path": "..." }}
+    }}
   ],
   "next_task_proposal": "concise suggested follow-up task for user approval"
-}
+}}
 Available tools for `action` (or null for pure reasoning steps):
-- {"tool":"read_file","path":"..."}
-- {"tool":"write_file","path":"...","content":"..."}
-- {"tool":"delete_file","path":"..."}
-- {"tool":"list_dir","path":".","max_depth":2}
-- {"tool":"search_files","query":"...","path":"."}
-- {"tool":"run_shell","command":"..."}
-Keep plans concise (1 to 5 small, verifiable steps)."#;
+- {{"tool":"read_file","path":"..."}}
+- {{"tool":"write_file","path":"...","content":"..."}}
+- {{"tool":"delete_file","path":"..."}}
+- {{"tool":"list_dir","path":".","max_depth":2}}
+- {{"tool":"search_files","query":"...","path":"."}}
+- {{"tool":"run_shell","command":"..."}}{mcp_tools_section}
+Keep plans concise (1 to 5 small, verifiable steps)."#
+        );
 
         let user_prompt = format!(
             "Goal:\n{goal}\n\nRecalled Neural Memories:\n{memory_context}\n\nGenerate the JSON execution plan."
@@ -450,8 +491,8 @@ Keep plans concise (1 to 5 small, verifiable steps)."#;
                     }
                 }
 
-                // Execute the tool call.
-                match self.tools.execute(call).await {
+                // Execute the tool call (native or active MCP sandbox).
+                match self.dispatch_tool(call).await {
                     Ok(tool_out) => {
                         let out_json = serde_json::to_string(&tool_out)?;
                         let cp_done = self.brain.save_checkpoint(CheckpointInput {

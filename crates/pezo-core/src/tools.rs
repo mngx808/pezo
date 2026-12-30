@@ -37,6 +37,12 @@ pub enum ToolCall {
     RunShell {
         command: String,
     },
+    McpCall {
+        server_id: String,
+        tool_name: String,
+        #[serde(default)]
+        arguments: Value,
+    },
 }
 
 fn default_dot() -> String {
@@ -56,6 +62,7 @@ impl ToolCall {
             ToolCall::ListDir { .. } => "list_dir",
             ToolCall::SearchFiles { .. } => "search_files",
             ToolCall::RunShell { .. } => "run_shell",
+            ToolCall::McpCall { .. } => "mcp_call",
         }
     }
 
@@ -147,6 +154,13 @@ impl ToolExecutor {
             ToolCall::ListDir { path, max_depth } => self.list_dir(path, *max_depth),
             ToolCall::SearchFiles { query, path } => self.search_files(query, path),
             ToolCall::RunShell { command } => self.run_shell(command).await,
+            ToolCall::McpCall {
+                server_id,
+                tool_name,
+                ..
+            } => Err(PezoError::Mcp(format!(
+                "MCP tool '{server_id}/{tool_name}' must be dispatched through AgentEngine/McpSandboxManager"
+            ))),
         }
     }
 

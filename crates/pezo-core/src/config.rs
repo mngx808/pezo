@@ -29,6 +29,40 @@ impl ProviderConfig {
     }
 }
 
+/// Configuration for the 1000+ MCP catalog and per-MCP isolated sandbox runner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpConfig {
+    pub registry_url: String,
+    pub sync_limit: usize,
+    pub sandbox_root: PathBuf,
+    pub max_memory_mb: u64,
+    pub call_timeout_secs: u64,
+}
+
+/// Configuration for the lightweight bilingual (Arabic + English) voice engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    pub default_tts_voice: String,
+    pub gemini_native_base_url: String,
+    pub gemini_tts_model: String,
+    pub gemini_tts_voice: String,
+    pub gemini_stt_model: String,
+    #[serde(skip_serializing)]
+    pub groq_api_key: Option<String>,
+    pub groq_base_url: String,
+    pub groq_whisper_model: String,
+    pub timeout_secs: u64,
+}
+
+impl VoiceConfig {
+    pub fn groq_configured(&self) -> bool {
+        self.groq_api_key
+            .as_deref()
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
+    }
+}
+
 /// Runtime configuration for `pezo-core`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PezoConfig {
@@ -38,6 +72,8 @@ pub struct PezoConfig {
     pub workspace_dir: PathBuf,
     pub gemini: ProviderConfig,
     pub nvidia: ProviderConfig,
+    pub mcp: McpConfig,
+    pub voice: VoiceConfig,
     /// Optional request timeout in seconds for LLM calls.
     pub llm_timeout_secs: u64,
 }
@@ -64,10 +100,7 @@ impl PezoConfig {
         let workspace_raw = PathBuf::from(env_or("PEZO_WORKSPACE_DIR", "."));
         let workspace_dir = workspace_raw.canonicalize().unwrap_or(workspace_raw);
 
-        let llm_timeout_secs = env::var("PEZO_LLM_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(60);
+        let llm_timeout_secs = env_u64("PEZO_LLM_TIMEOUT_SECS", 60);
 
         let gemini = ProviderConfig {
             api_key: env_non_empty("GEMINI_API_KEY"),
@@ -86,6 +119,39 @@ impl PezoConfig {
             coder_model: env_or("NVIDIA_CODER_MODEL", "qwen/qwen2.5-coder-32b-instruct"),
         };
 
+        let sandbox_raw = PathBuf::from(env_or("PEZO_MCP_SANDBOX_ROOT", ".pezo/sandboxes"));
+        let sandbox_root = if sandbox_raw.is_absolute() {
+            sandbox_raw
+        } else {
+            workspace_dir.join(sandbox_raw)
+        };
+
+        let mcp = McpConfig {
+            registry_url: env_or(
+                "PEZO_MCP_REGISTRY_URL",
+                "https://registry.modelcontextprotocol.io/v0/servers",
+            ),
+            sync_limit: env_u64("PEZO_MCP_SYNC_LIMIT", 1200) as usize,
+            sandbox_root,
+            max_memory_mb: env_u64("PEZO_MCP_MAX_MEMORY_MB", 512),
+            call_timeout_secs: env_u64("PEZO_MCP_CALL_TIMEOUT_SECS", 30),
+        };
+
+        let voice = VoiceConfig {
+            default_tts_voice: env_or("PEZO_TTS_DEFAULT_VOICE", "ar-EG-SalmaNeural"),
+            gemini_native_base_url: env_or(
+                "GEMINI_NATIVE_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta",
+            ),
+            gemini_tts_model: env_or("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
+            gemini_tts_voice: env_or("PEZO_TTS_FALLBACK_VOICE", "Kore"),
+            gemini_stt_model: env_or("GEMINI_STT_MODEL", "gemini-2.5-flash"),
+            groq_api_key: env_non_empty("GROQ_API_KEY"),
+            groq_base_url: env_or("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+            groq_whisper_model: env_or("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo"),
+            timeout_secs: env_u64("PEZO_VOICE_TIMEOUT_SECS", 45),
+        };
+
         Ok(Self {
             bind_addr,
             db_path,
@@ -93,12 +159,15 @@ impl PezoConfig {
             workspace_dir,
             gemini,
             nvidia,
+            mcp,
+            voice,
             llm_timeout_secs,
         })
     }
 
     /// Creates a minimal local configuration suitable for tests or embedded usage.
     pub fn for_paths(db_path: PathBuf, state_path: PathBuf, workspace_dir: PathBuf) -> Self {
+        let sandbox_root = workspace_dir.join(".pezo").join("sandboxes");
         Self {
             bind_addr: "127.0.0.1:7420".parse().expect("valid loopback addr"),
             db_path,
@@ -116,6 +185,25 @@ impl PezoConfig {
                 planner_model: "meta/llama-3.3-70b-instruct".to_string(),
                 coder_model: "qwen/qwen2.5-coder-32b-instruct".to_string(),
             },
+            mcp: McpConfig {
+                registry_url: "https://registry.modelcontextprotocol.io/v0/servers".to_string(),
+                sync_limit: 1200,
+                sandbox_root,
+                max_memory_mb: 512,
+                call_timeout_secs: 30,
+            },
+            voice: VoiceConfig {
+                default_tts_voice: "ar-EG-SalmaNeural".to_string(),
+                gemini_native_base_url: "https://generativelanguage.googleapis.com/v1beta"
+                    .to_string(),
+                gemini_tts_model: "gemini-2.5-flash-preview-tts".to_string(),
+                gemini_tts_voice: "Kore".to_string(),
+                gemini_stt_model: "gemini-2.5-flash".to_string(),
+                groq_api_key: None,
+                groq_base_url: "https://api.groq.com/openai/v1".to_string(),
+                groq_whisper_model: "whisper-large-v3-turbo".to_string(),
+                timeout_secs: 45,
+            },
             llm_timeout_secs: 60,
         }
     }
@@ -123,6 +211,13 @@ impl PezoConfig {
 
 fn env_or(key: &str, default: &str) -> String {
     env_non_empty(key).unwrap_or_else(|| default.to_string())
+}
+
+fn env_u64(key: &str, default: u64) -> u64 {
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(default)
 }
 
 fn env_non_empty(key: &str) -> Option<String> {

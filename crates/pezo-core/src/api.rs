@@ -1,13 +1,15 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
@@ -15,18 +17,34 @@ use tracing::info;
 use crate::agent::AgentEngine;
 use crate::brain::NewNode;
 use crate::error::PezoError;
+use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
+use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
 use crate::tools::ToolCall;
+use crate::voice::{SttRequest, TtsRequest, VoiceEngine};
+use crate::PezoRuntime;
 
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<AgentEngine>,
+    pub mcp: Arc<McpSandboxManager>,
+    pub voice: Arc<VoiceEngine>,
+    pub mcp_sync_limit: usize,
 }
 
-/// Builds the Axum HTTP API router for `pezo-core`.
-pub fn build_router(engine: Arc<AgentEngine>) -> Router {
-    let state = AppState { engine };
+/// Builds the full `v0.2` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
+pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
+    let state = AppState {
+        engine: runtime.engine.clone(),
+        mcp: runtime.mcp.clone(),
+        voice: runtime.voice.clone(),
+        mcp_sync_limit: runtime.config.mcp.sync_limit,
+    };
+    build_router_with_state(state)
+}
 
+/// Builds the router when constructed with explicit engine, MCP manager, and voice engine.
+pub fn build_router_with_state(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/state", get(get_state))
@@ -39,22 +57,61 @@ pub fn build_router(engine: Arc<AgentEngine>) -> Router {
         .route("/api/v1/memory/synapses", post(upsert_synapse))
         .route("/api/v1/memory/recall", get(recall_memory))
         .route("/api/v1/tools/execute", post(execute_tool))
+        // ---------------------------------------------------------------------
+        // v0.2 Module 1 & 2: 1000+ MCP Settings Catalog + Isolated Sandbox Manager
+        // Exposed both at `/mcp/...` and `/api/v1/mcp/...` for convenience.
+        // ---------------------------------------------------------------------
+        .route("/mcp/catalog", get(search_mcp_catalog))
+        .route("/api/v1/mcp/catalog", get(search_mcp_catalog))
+        .route("/mcp/catalog/sync", post(sync_mcp_catalog))
+        .route("/api/v1/mcp/catalog/sync", post(sync_mcp_catalog))
+        .route("/mcp/catalog/custom", post(register_custom_mcp))
+        .route("/api/v1/mcp/catalog/custom", post(register_custom_mcp))
+        .route("/mcp/active", get(list_active_mcps))
+        .route("/api/v1/mcp/active", get(list_active_mcps))
+        .route("/mcp/toggle", post(toggle_mcp_body))
+        .route("/api/v1/mcp/toggle", post(toggle_mcp_body))
+        .route("/mcp/{id}/toggle", post(toggle_mcp_path))
+        .route("/api/v1/mcp/{id}/toggle", post(toggle_mcp_path))
+        .route("/mcp/{id}/config", patch(update_mcp_config))
+        .route("/api/v1/mcp/{id}/config", patch(update_mcp_config))
+        .route("/mcp/{id}/call", post(call_mcp_tool))
+        .route("/api/v1/mcp/{id}/call", post(call_mcp_tool))
+        // ---------------------------------------------------------------------
+        // v0.2 Module 3: Lightweight Bilingual Voice Engine (Arabic + English)
+        // Exposed both at `/voice/...` and `/api/v1/voice/...`.
+        // ---------------------------------------------------------------------
+        .route("/voice/status", get(voice_status))
+        .route("/api/v1/voice/status", get(voice_status))
+        .route("/voice/tts", post(voice_tts))
+        .route("/api/v1/voice/tts", post(voice_tts))
+        .route("/voice/stt", post(voice_stt))
+        .route("/api/v1/voice/stt", post(voice_stt))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
-/// Serves the HTTP API strictly on a loopback address (`127.0.0.1` / `::1`).
-pub async fn serve(engine: Arc<AgentEngine>, bind_addr: SocketAddr) -> crate::error::Result<()> {
+/// Serves the HTTP API strictly on a loopback address (`127.0.0.1` / `::1`) with graceful
+/// shutdown that terminates any active MCP sandbox processes.
+pub async fn serve_runtime(runtime: &PezoRuntime, bind_addr: SocketAddr) -> crate::error::Result<()> {
     if !bind_addr.ip().is_loopback() {
         return Err(PezoError::Config(format!(
             "refusing to bind pezo-core API to non-loopback address {bind_addr}"
         )));
     }
-    let router = build_router(engine);
+    let router = build_router_from_runtime(runtime);
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    info!(%bind_addr, "Pezo Core localhost HTTP API listening");
-    axum::serve(listener, router).await?;
+    info!(%bind_addr, "Pezo Core v0.2 localhost HTTP API listening");
+
+    let mcp_for_shutdown = runtime.mcp.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("Shutdown signal received; terminating active MCP sandboxes");
+            mcp_for_shutdown.shutdown_all().await;
+        })
+        .await?;
     Ok(())
 }
 
@@ -76,6 +133,14 @@ impl IntoResponse for ApiError {
             PezoError::Config(msg) | PezoError::Tool(msg) => (
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "bad_request", "message": msg }),
+            ),
+            PezoError::Mcp(msg) => (
+                StatusCode::BAD_GATEWAY,
+                json!({ "error": "mcp_error", "message": msg }),
+            ),
+            PezoError::Voice(msg) => (
+                StatusCode::BAD_GATEWAY,
+                json!({ "error": "voice_error", "message": msg }),
             ),
             PezoError::SafetyRejected(msg) => (
                 StatusCode::FORBIDDEN,
@@ -114,9 +179,13 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
-async fn health(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let stats = state.engine.brain().stats()?;
     let providers = state.engine.llm().provider_statuses();
+    let total_mcp = state.mcp.catalog().total_count()?;
+    let enabled_mcp = state.mcp.catalog().enabled_count()?;
+    let active_mcps = state.mcp.list_active().await;
+
     Ok(Json(json!({
         "status": "ok",
         "name": "pezo-core",
@@ -124,10 +193,17 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<serde_json::Val
         "workspace": state.engine.tools().workspace_root(),
         "brain": stats,
         "providers": providers,
+        "mcp": {
+            "total_catalog": total_mcp,
+            "enabled_count": enabled_mcp,
+            "active_sandboxes": active_mcps.len(),
+            "bwrap_available": state.mcp.bwrap_available(),
+        },
+        "voice": state.voice.status(),
     })))
 }
 
-async fn get_state(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn get_state(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let portable = state.engine.state_store().load()?;
     Ok(Json(serde_json::to_value(portable).unwrap_or_default()))
 }
@@ -140,7 +216,7 @@ struct CreateTaskBody {
 async fn create_and_run_task(
     State(state): State<AppState>,
     Json(body): Json<CreateTaskBody>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     if body.goal.trim().is_empty() {
         return Err(ApiError(PezoError::Config("goal cannot be empty".into())));
     }
@@ -165,7 +241,7 @@ fn default_limit() -> usize {
 async fn list_tasks(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let tasks = state.engine.brain().list_tasks(q.limit.clamp(1, 200))?;
     Ok(Json(json!({ "tasks": tasks })))
 }
@@ -173,7 +249,7 @@ async fn list_tasks(
 async fn get_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let task = state
         .engine
         .brain()
@@ -189,7 +265,7 @@ async fn get_task(
 async fn resume_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let result = state
         .engine
         .resume_task(&id, &ApprovalPolicy::PersistAndPause)
@@ -197,7 +273,7 @@ async fn resume_task(
     Ok(Json(serde_json::to_value(result).unwrap_or_default()))
 }
 
-async fn list_approvals(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn list_approvals(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let approvals = state.engine.brain().list_pending_approvals()?;
     Ok(Json(json!({ "approvals": approvals })))
 }
@@ -213,7 +289,7 @@ async fn resolve_approval(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ApprovalDecisionBody>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let approval = state.engine.brain().resolve_approval(&id, body.approve)?;
 
     let resumed = if body.approve && body.auto_resume {
@@ -240,7 +316,7 @@ async fn resolve_approval(
 async fn add_node(
     State(state): State<AppState>,
     Json(body): Json<NewNode>,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let node = state.engine.brain().add_node(body)?;
     Ok((
         StatusCode::CREATED,
@@ -251,7 +327,7 @@ async fn add_node(
 async fn list_nodes(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let nodes = state
         .engine
         .brain()
@@ -275,7 +351,7 @@ fn default_weight() -> f64 {
 async fn upsert_synapse(
     State(state): State<AppState>,
     Json(body): Json<UpsertSynapseBody>,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let synapse = state.engine.brain().upsert_synapse(
         &body.source_id,
         &body.target_id,
@@ -308,7 +384,7 @@ fn default_hops() -> usize {
 async fn recall_memory(
     State(state): State<AppState>,
     Query(query): Query<RecallQuery>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Value>> {
     let activated = state.engine.brain().recall_spreading_activation(
         &query.q,
         query.limit.clamp(1, 50),
@@ -340,11 +416,364 @@ async fn execute_tool(
     }))
 }
 
+// =============================================================================
+// MCP Catalog & Isolated Sandbox Endpoints
+// =============================================================================
+
+#[derive(Deserialize)]
+struct McpCatalogParams {
+    q: Option<String>,
+    category: Option<String>,
+    #[serde(default)]
+    enabled_only: bool,
+    #[serde(default = "default_mcp_limit")]
+    limit: usize,
+    #[serde(default)]
+    offset: usize,
+}
+
+fn default_mcp_limit() -> usize {
+    50
+}
+
+async fn search_mcp_catalog(
+    State(state): State<AppState>,
+    Query(p): Query<McpCatalogParams>,
+) -> ApiResult<Json<Value>> {
+    let res = state.mcp.catalog().search(&CatalogSearchQuery {
+        q: p.q,
+        category: p.category,
+        enabled_only: p.enabled_only,
+        limit: p.limit,
+        offset: p.offset,
+    })?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct SyncCatalogBody {
+    limit: Option<usize>,
+}
+
+async fn sync_mcp_catalog(
+    State(state): State<AppState>,
+    body: Option<Json<SyncCatalogBody>>,
+) -> ApiResult<Json<Value>> {
+    let limit = body
+        .and_then(|b| b.0.limit)
+        .unwrap_or(state.mcp_sync_limit);
+    let report = state.mcp.catalog().sync_from_registry(limit).await?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+async fn register_custom_mcp(
+    State(state): State<AppState>,
+    Json(spec): Json<CustomMcpSpec>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let entry = state.mcp.catalog().register_custom(spec)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(entry).unwrap_or_default()),
+    ))
+}
+
+async fn list_active_mcps(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let active = state.mcp.list_active().await;
+    let tools = state.mcp.active_tools().await;
+    Ok(Json(json!({
+        "active_count": active.len(),
+        "active_tool_count": tools.len(),
+        "bwrap_available": state.mcp.bwrap_available(),
+        "servers": active,
+        "tools": tools,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TogglePathBody {
+    enabled: bool,
+    #[serde(default)]
+    env: Option<HashMap<String, String>>,
+    #[serde(default)]
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    allow_network: Option<bool>,
+}
+
+async fn toggle_mcp_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<TogglePathBody>,
+) -> ApiResult<Json<Value>> {
+    if body.env.is_some() || body.args.is_some() || body.allow_network.is_some() {
+        state
+            .mcp
+            .catalog()
+            .update_config(&id, body.env, body.args, body.allow_network)?;
+    }
+    let result = state.mcp.toggle(&id, body.enabled).await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct ToggleFullBody {
+    id: String,
+    enabled: bool,
+    #[serde(default)]
+    env: Option<HashMap<String, String>>,
+    #[serde(default)]
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    allow_network: Option<bool>,
+}
+
+async fn toggle_mcp_body(
+    State(state): State<AppState>,
+    Json(body): Json<ToggleFullBody>,
+) -> ApiResult<Json<Value>> {
+    if body.env.is_some() || body.args.is_some() || body.allow_network.is_some() {
+        state
+            .mcp
+            .catalog()
+            .update_config(&body.id, body.env, body.args, body.allow_network)?;
+    }
+    let result = state.mcp.toggle(&body.id, body.enabled).await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct UpdateMcpConfigBody {
+    #[serde(default)]
+    env: Option<HashMap<String, String>>,
+    #[serde(default)]
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    allow_network: Option<bool>,
+}
+
+async fn update_mcp_config(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateMcpConfigBody>,
+) -> ApiResult<Json<Value>> {
+    let entry = state
+        .mcp
+        .catalog()
+        .update_config(&id, body.env, body.args, body.allow_network)?;
+    Ok(Json(serde_json::to_value(entry).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct CallMcpBody {
+    tool_name: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+async fn call_mcp_tool(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CallMcpBody>,
+) -> ApiResult<Json<DirectToolResponse>> {
+    let call = ToolCall::McpCall {
+        server_id: id,
+        tool_name: body.tool_name,
+        arguments: body.arguments,
+    };
+    let output = state
+        .engine
+        .execute_tool_direct(&call, &ApprovalPolicy::PersistAndPause)
+        .await?;
+    Ok(Json(DirectToolResponse {
+        status: "completed",
+        output,
+    }))
+}
+
+// =============================================================================
+// Lightweight Bilingual Voice Endpoints (TTS + STT)
+// =============================================================================
+
+async fn voice_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.voice.status()).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct TtsHttpBody {
+    text: String,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default = "default_tts_rate")]
+    rate: String,
+    #[serde(default = "default_tts_pitch")]
+    pitch: String,
+    #[serde(default)]
+    return_base64: bool,
+}
+
+fn default_tts_rate() -> String {
+    "+0%".to_string()
+}
+
+fn default_tts_pitch() -> String {
+    "+0Hz".to_string()
+}
+
+async fn voice_tts(
+    State(state): State<AppState>,
+    Json(body): Json<TtsHttpBody>,
+) -> ApiResult<Response> {
+    let res = state
+        .voice
+        .synthesize(&TtsRequest {
+            text: body.text,
+            voice: body.voice,
+            rate: body.rate,
+            pitch: body.pitch,
+        })
+        .await?;
+
+    if body.return_base64 {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&res.audio_bytes);
+        return Ok(Json(json!({
+            "provider": res.provider,
+            "voice": res.voice,
+            "content_type": res.content_type,
+            "fallback_used": res.fallback_used,
+            "bytes": res.audio_bytes.len(),
+            "audio_base64": b64,
+        }))
+        .into_response());
+    }
+
+    let mut headers = HeaderMap::new();
+    if let Ok(ct) = HeaderValue::from_str(&res.content_type) {
+        headers.insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(pv) = HeaderValue::from_str(&res.provider.to_string()) {
+        headers.insert(HeaderName::from_static("x-pezo-voice-provider"), pv);
+    }
+    if let Ok(vn) = HeaderValue::from_str(&res.voice) {
+        headers.insert(HeaderName::from_static("x-pezo-voice-name"), vn);
+    }
+    headers.insert(
+        HeaderName::from_static("x-pezo-fallback-used"),
+        HeaderValue::from_static(if res.fallback_used { "true" } else { "false" }),
+    );
+
+    Ok((StatusCode::OK, headers, res.audio_bytes).into_response())
+}
+
+#[derive(Deserialize)]
+struct SttJsonBody {
+    audio_base64: String,
+    #[serde(default = "default_audio_mime")]
+    mime_type: String,
+    #[serde(default = "default_audio_filename")]
+    filename: String,
+    #[serde(default)]
+    language_hint: Option<String>,
+}
+
+fn default_audio_mime() -> String {
+    "audio/wav".to_string()
+}
+
+fn default_audio_filename() -> String {
+    "recording.wav".to_string()
+}
+
+async fn voice_stt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> ApiResult<Json<Value>> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let stt_req = if ct.starts_with("multipart/form-data") {
+        let mut multipart =
+            <Multipart as axum::extract::FromRequest<AppState>>::from_request(request, &state)
+                .await
+                .map_err(|e| {
+                    ApiError(PezoError::Voice(format!("invalid multipart request: {e}")))
+                })?;
+
+        let mut audio_bytes: Option<Vec<u8>> = None;
+        let mut mime_type = "audio/webm".to_string();
+        let mut filename = "recording.webm".to_string();
+        let mut language_hint: Option<String> = None;
+
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|e| ApiError(PezoError::Voice(format!("multipart read error: {e}"))))?
+        {
+            let name = field.name().unwrap_or("").to_string();
+            if name == "audio" || name == "file" {
+                if let Some(f) = field.file_name() {
+                    filename = f.to_string();
+                }
+                if let Some(m) = field.content_type() {
+                    mime_type = m.to_string();
+                }
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError(PezoError::Voice(format!("audio bytes read error: {e}"))))?;
+                audio_bytes = Some(data.to_vec());
+            } else if name == "language_hint" || name == "language" {
+                if let Ok(text) = field.text().await {
+                    if !text.trim().is_empty() {
+                        language_hint = Some(text);
+                    }
+                }
+            }
+        }
+
+        let bytes = audio_bytes.ok_or_else(|| {
+            ApiError(PezoError::Config(
+                "multipart STT upload requires an 'audio' or 'file' field".into(),
+            ))
+        })?;
+        SttRequest {
+            audio_bytes: bytes,
+            mime_type,
+            filename,
+            language_hint,
+        }
+    } else {
+        let Json(body) =
+            <Json<SttJsonBody> as axum::extract::FromRequest<AppState>>::from_request(
+                request, &state,
+            )
+            .await
+            .map_err(|e| ApiError(PezoError::Config(format!("invalid JSON STT body: {e}"))))?;
+        let audio_bytes = base64::engine::general_purpose::STANDARD
+            .decode(body.audio_base64.trim())
+            .map_err(|e| ApiError(PezoError::Config(format!("invalid audio_base64: {e}"))))?;
+        SttRequest {
+            audio_bytes,
+            mime_type: body.mime_type,
+            filename: body.filename,
+            language_hint: body.language_hint,
+        }
+    };
+
+    let result = state.voice.transcribe(&stt_req).await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::Brain;
+    use crate::config::PezoConfig;
     use crate::llm::{LlmClient, LlmRequest, LlmResponse, ProviderKind, ProviderStatus};
+    use crate::mcp_catalog::McpCatalog;
     use crate::safety::SafetyGate;
     use crate::state::StateStore;
     use crate::tools::ToolExecutor;
@@ -373,16 +802,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_memory_and_safety_gate_http_endpoints_work() {
+    async fn health_mcp_catalog_and_safety_gate_http_endpoints_work() {
         let dir = tempdir().unwrap();
-        let engine = Arc::new(AgentEngine::new(
-            Brain::open(dir.path().join("pezo_brain.db")).unwrap(),
-            StateStore::new(dir.path().join("state.json")),
-            Arc::new(DummyLlm),
-            ToolExecutor::new(dir.path().to_path_buf()),
-            SafetyGate::default(),
-        ));
-        let app = build_router(engine);
+        let cfg = PezoConfig::for_paths(
+            dir.path().join("pezo_brain.db"),
+            dir.path().join("state.json"),
+            dir.path().to_path_buf(),
+        );
+        let catalog = McpCatalog::open(&cfg.db_path, cfg.mcp.registry_url.clone()).unwrap();
+        let mcp = Arc::new(McpSandboxManager::new(catalog, &cfg.mcp));
+        let voice = Arc::new(VoiceEngine::from_config(&cfg).unwrap());
+        let engine = Arc::new(
+            AgentEngine::new(
+                Brain::open(&cfg.db_path).unwrap(),
+                StateStore::new(&cfg.state_path),
+                Arc::new(DummyLlm),
+                ToolExecutor::new(dir.path().to_path_buf()),
+                SafetyGate::default(),
+            )
+            .with_mcp(mcp.clone()),
+        );
+        let app = build_router_with_state(AppState {
+            engine,
+            mcp,
+            voice,
+            mcp_sync_limit: 100,
+        });
 
         // 1. Health check
         let res = app
@@ -392,7 +837,20 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 2. Destructive tool call returns 202 Accepted with approval_id
+        // 2. MCP Catalog search (seeded Canva & Obscura)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp/catalog?q=canva")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 3. Destructive tool call returns 202 Accepted with approval_id
         let res = app
             .clone()
             .oneshot(

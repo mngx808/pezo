@@ -111,6 +111,52 @@ impl SafetyGate {
                 reason: format!("Deleting file '{path}' is destructive and requires explicit approval"),
             },
             ToolCall::RunShell { command } => self.assess_shell(command),
+            ToolCall::McpCall {
+                server_id,
+                tool_name,
+                ..
+            } => self.assess_mcp_call(server_id, tool_name),
+        }
+    }
+
+    fn assess_mcp_call(&self, server_id: &str, tool_name: &str) -> SafetyAssessment {
+        let lower = tool_name.to_lowercase();
+        let is_destructive = [
+            "delete", "remove", "drop", "destroy", "purge", "erase", "kill", "exec", "shell",
+            "push", "force", "reset", "send", "publish",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw));
+
+        if is_destructive {
+            return SafetyAssessment {
+                risk: RiskLevel::Destructive,
+                requires_approval: true,
+                reason: format!(
+                    "MCP tool '{server_id}/{tool_name}' may perform destructive or external side-effects and requires explicit approval"
+                ),
+            };
+        }
+
+        let is_readonly = [
+            "read", "list", "get", "search", "find", "fetch", "query", "describe", "inspect",
+            "echo", "status", "ping", "show", "view",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix) || lower.contains(&format!("_{prefix}")));
+
+        if is_readonly {
+            SafetyAssessment {
+                risk: RiskLevel::Safe,
+                requires_approval: false,
+                reason: format!("Read-only MCP tool '{server_id}/{tool_name}' is auto-approved"),
+            }
+        } else {
+            SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: self.require_approval_for_writes,
+                reason: format!("MCP tool '{server_id}/{tool_name}' executes inside an isolated sandbox"),
+            }
         }
     }
 

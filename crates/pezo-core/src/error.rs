@@ -21,6 +21,12 @@ pub enum PezoError {
     #[error("LLM routing error: {0}")]
     Llm(String),
 
+    #[error("MCP error: {0}")]
+    Mcp(String),
+
+    #[error("voice engine error: {0}")]
+    Voice(String),
+
     #[error("tool execution error: {0}")]
     Tool(String),
 

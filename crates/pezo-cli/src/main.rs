@@ -1,19 +1,22 @@
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use pezo_core::brain::NewNode;
 use pezo_core::config::PezoConfig;
+use pezo_core::mcp_catalog::CatalogSearchQuery;
 use pezo_core::safety::ApprovalPolicy;
+use pezo_core::voice::{SttRequest, TtsRequest};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
     name = "pezo",
     version,
-    about = "Pezo v0.1 — Lightweight autonomous AI agent core (Rust + SQLite neural memory)"
+    about = "Pezo v0.2 — Autonomous AI agent core (SQLite neural memory, 1000+ MCP sandboxes, bilingual voice)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -44,9 +47,9 @@ enum Commands {
         #[arg(long)]
         no_interactive: bool,
     },
-    /// Show brain statistics, portable state, and LLM provider status
+    /// Show brain statistics, portable state, MCP catalog/sandboxes, voice, and LLM providers
     Status,
-    /// Verify .env configuration, workspace path, SQLite brain, and LLM providers
+    /// Verify .env configuration, workspace path, SQLite brain, MCP isolation, voice, and LLM providers
     Doctor,
     /// Manage neural memory nodes, weighted synapses, and Spreading Activation recall
     Memory {
@@ -57,6 +60,16 @@ enum Commands {
     Approvals {
         #[command(subcommand)]
         action: ApprovalAction,
+    },
+    /// Manage the 1000+ MCP catalog and isolated per-MCP sandboxes
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+    /// Bilingual Arabic + English Voice Engine (Edge Neural TTS / Gemini / Groq Whisper)
+    Voice {
+        #[command(subcommand)]
+        action: VoiceAction,
     },
 }
 
@@ -110,6 +123,56 @@ enum ApprovalAction {
     },
 }
 
+#[derive(Subcommand)]
+enum McpAction {
+    /// Sync 1000+ MCP servers from the official public MCP Registry into local SQLite cache
+    Sync {
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Search the local MCP Settings Catalog
+    Search {
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
+        enabled_only: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Toggle an MCP ON or OFF inside its isolated sandbox (note: CLI process exits after toggle)
+    Toggle {
+        id: String,
+        #[arg(long)]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum VoiceAction {
+    /// Show configured TTS/STT providers and default bilingual voices
+    Status,
+    /// Synthesize Arabic/English speech to an audio file (Edge Neural TTS -> Gemini TTS fallback)
+    Tts {
+        text: String,
+        #[arg(long)]
+        voice: Option<String>,
+        #[arg(long, default_value = "pezo_tts_out.mp3")]
+        out: PathBuf,
+    },
+    /// Transcribe an audio file (Arabic + English) via Gemini API -> Groq Whisper fallback
+    Stt {
+        file: PathBuf,
+        #[arg(long, default_value = "audio/wav")]
+        mime: String,
+        #[arg(long)]
+        language: Option<String>,
+    },
+}
+
 fn interactive_policy() -> ApprovalPolicy {
     ApprovalPolicy::Interactive(Arc::new(|assessment, call| {
         println!("\n[SAFETY GATE — {}]", assessment.risk);
@@ -140,12 +203,12 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let config = PezoConfig::from_env()?;
-    let engine = pezo_core::build_engine(&config)?;
+    let runtime = pezo_core::build_runtime(&config)?;
 
     match cli.command {
         Commands::Serve { bind } => {
             let addr = bind.unwrap_or(config.bind_addr);
-            pezo_core::api::serve(engine, addr).await?;
+            pezo_core::api::serve_runtime(&runtime, addr).await?;
         }
         Commands::Run {
             goal,
@@ -156,7 +219,7 @@ async fn main() -> Result<()> {
             } else {
                 interactive_policy()
             };
-            let result = engine.run_goal(&goal, &policy).await?;
+            let result = runtime.engine.run_goal(&goal, &policy).await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Commands::Resume {
@@ -168,13 +231,15 @@ async fn main() -> Result<()> {
             } else {
                 interactive_policy()
             };
-            let result = engine.resume_task(&task_id, &policy).await?;
+            let result = runtime.engine.resume_task(&task_id, &policy).await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Commands::Status => {
-            let stats = engine.brain().stats()?;
-            let state = engine.state_store().load()?;
-            let providers = engine.llm().provider_statuses();
+            let stats = runtime.engine.brain().stats()?;
+            let state = runtime.engine.state_store().load()?;
+            let providers = runtime.engine.llm().provider_statuses();
+            let mcp_total = runtime.mcp.catalog().total_count()?;
+            let mcp_enabled = runtime.mcp.catalog().enabled_count()?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -186,22 +251,74 @@ async fn main() -> Result<()> {
                     "brain": stats,
                     "state": state,
                     "providers": providers,
+                    "mcp": {
+                        "total_catalog": mcp_total,
+                        "enabled_count": mcp_enabled,
+                        "bwrap_available": runtime.mcp.bwrap_available(),
+                    },
+                    "voice": runtime.voice.status(),
                 }))?
             );
         }
         Commands::Doctor => {
-            let stats = engine.brain().stats()?;
-            let providers = engine.llm().provider_statuses();
+            let stats = runtime.engine.brain().stats()?;
+            let providers = runtime.engine.llm().provider_statuses();
             let configured_count = providers.iter().filter(|p| p.configured).count();
+            let mcp_total = runtime.mcp.catalog().total_count()?;
+            let mcp_enabled = runtime.mcp.catalog().enabled_count()?;
+            let voice = runtime.voice.status();
+            let sandbox_mode = if runtime.mcp.bwrap_available() {
+                "bubblewrap (Linux namespaces + scrubbed env)"
+            } else {
+                "POSIX rlimit + isolated cwd + scrubbed env (install bubblewrap for full namespaces)"
+            };
+
             println!("Pezo Core Doctor (v{})", env!("CARGO_PKG_VERSION"));
-            println!("  SQLite Brain : OK ({} — {} nodes, {} synapses, {} checkpoints)", config.db_path.display(), stats.nodes, stats.synapses, stats.checkpoints);
+            println!(
+                "  SQLite Brain : OK ({} — {} nodes, {} synapses, {} checkpoints)",
+                config.db_path.display(),
+                stats.nodes,
+                stats.synapses,
+                stats.checkpoints
+            );
             println!("  Workspace    : {}", config.workspace_dir.display());
             println!("  Bind Address : {} (localhost enforced)", config.bind_addr);
+            println!("  Safety Gate  : ACTIVE (3-retry hard cap enforced)");
+            println!(
+                "  MCP Catalog  : {} cached servers ({} enabled) | Sandbox: {}",
+                mcp_total, mcp_enabled, sandbox_mode
+            );
+            println!(
+                "  Voice TTS    : Edge Neural ({}) -> Gemini TTS ({})",
+                voice.default_tts_voice,
+                if voice.gemini_voice_configured {
+                    "fallback READY"
+                } else {
+                    "missing GEMINI_API_KEY"
+                }
+            );
+            println!(
+                "  Voice STT    : Gemini STT ({}) -> Groq Whisper ({})",
+                if voice.gemini_voice_configured {
+                    "READY"
+                } else {
+                    "missing GEMINI_API_KEY"
+                },
+                if voice.groq_whisper_configured {
+                    "fallback READY"
+                } else {
+                    "optional GROQ_API_KEY not set"
+                }
+            );
             for p in &providers {
                 println!(
                     "  LLM {:<10}: {} (planner={}, coder={})",
                     p.provider.to_string(),
-                    if p.configured { "CONFIGURED" } else { "missing key in .env" },
+                    if p.configured {
+                        "CONFIGURED"
+                    } else {
+                        "missing key in .env"
+                    },
                     p.planner_model,
                     p.coder_model
                 );
@@ -218,7 +335,7 @@ async fn main() -> Result<()> {
                 tags,
                 importance,
             } => {
-                let node = engine.brain().add_node(NewNode {
+                let node = runtime.engine.brain().add_node(NewNode {
                     kind,
                     title,
                     content,
@@ -233,11 +350,15 @@ async fn main() -> Result<()> {
                 relation,
                 weight,
             } => {
-                let syn = engine.brain().upsert_synapse(&from, &to, &relation, weight)?;
+                let syn = runtime
+                    .engine
+                    .brain()
+                    .upsert_synapse(&from, &to, &relation, weight)?;
                 println!("{}", serde_json::to_string_pretty(&syn)?);
             }
             MemoryAction::Recall { query, limit, hops } => {
-                let results = engine
+                let results = runtime
+                    .engine
                     .brain()
                     .recall_spreading_activation(&query, limit, hops)?;
                 println!("{}", serde_json::to_string_pretty(&results)?);
@@ -245,7 +366,7 @@ async fn main() -> Result<()> {
         },
         Commands::Approvals { action } => match action {
             ApprovalAction::List => {
-                let approvals = engine.brain().list_pending_approvals()?;
+                let approvals = runtime.engine.brain().list_pending_approvals()?;
                 println!("{}", serde_json::to_string_pretty(&approvals)?);
             }
             ApprovalAction::Decide {
@@ -256,8 +377,95 @@ async fn main() -> Result<()> {
                 if approve == reject {
                     anyhow::bail!("specify exactly one of --approve or --reject");
                 }
-                let record = engine.brain().resolve_approval(&id, approve)?;
+                let record = runtime.engine.brain().resolve_approval(&id, approve)?;
                 println!("{}", serde_json::to_string_pretty(&record)?);
+            }
+        },
+        Commands::Mcp { action } => match action {
+            McpAction::Sync { limit } => {
+                let report = runtime
+                    .mcp
+                    .catalog()
+                    .sync_from_registry(limit.unwrap_or(config.mcp.sync_limit))
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+            McpAction::Search {
+                query,
+                category,
+                enabled_only,
+                limit,
+            } => {
+                let res = runtime.mcp.catalog().search(&CatalogSearchQuery {
+                    q: if query.trim().is_empty() {
+                        None
+                    } else {
+                        Some(query)
+                    },
+                    category,
+                    enabled_only,
+                    limit,
+                    offset: 0,
+                })?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+            McpAction::Toggle { id, on, off } => {
+                if on == off {
+                    anyhow::bail!("specify exactly one of --on or --off");
+                }
+                let res = runtime.mcp.toggle(&id, on).await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+                runtime.mcp.shutdown_all().await;
+            }
+        },
+        Commands::Voice { action } => match action {
+            VoiceAction::Status => {
+                println!("{}", serde_json::to_string_pretty(&runtime.voice.status())?);
+            }
+            VoiceAction::Tts { text, voice, out } => {
+                let audio = runtime
+                    .voice
+                    .synthesize(&TtsRequest {
+                        text,
+                        voice,
+                        rate: "+0%".into(),
+                        pitch: "+0Hz".into(),
+                    })
+                    .await?;
+                std::fs::write(&out, &audio.audio_bytes)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "file": out,
+                        "provider": audio.provider,
+                        "voice": audio.voice,
+                        "content_type": audio.content_type,
+                        "bytes": audio.audio_bytes.len(),
+                        "fallback_used": audio.fallback_used,
+                    }))?
+                );
+            }
+            VoiceAction::Stt {
+                file,
+                mime,
+                language,
+            } => {
+                let bytes = std::fs::read(&file)?;
+                let filename = file
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("audio.wav")
+                    .to_string();
+                let res = runtime
+                    .voice
+                    .transcribe(&SttRequest {
+                        audio_bytes: bytes,
+                        mime_type: mime,
+                        filename,
+                        language_hint: language,
+                    })
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
             }
         },
     }
