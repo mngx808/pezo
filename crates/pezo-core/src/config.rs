@@ -92,8 +92,13 @@ pub struct PezoConfig {
     pub state_path: PathBuf,
     pub workspace_dir: PathBuf,
     pub gemini: ProviderConfig,
+    pub openrouter: ProviderConfig,
+    pub openai: ProviderConfig,
+    pub anthropic: ProviderConfig,
     pub nvidia: ProviderConfig,
     pub groq: ProviderConfig,
+    pub xai: ProviderConfig,
+    pub custom: ProviderConfig,
     pub mcp: McpConfig,
     pub voice: VoiceConfig,
     pub web: WebConfig,
@@ -135,6 +140,27 @@ impl PezoConfig {
             coder_model: env_or("GEMINI_CODER_MODEL", "gemini-2.5-flash"),
         };
 
+        let openrouter = ProviderConfig {
+            api_key: env_non_empty("OPENROUTER_API_KEY"),
+            base_url: env_or("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            planner_model: env_or("OPENROUTER_PLANNER_MODEL", "anthropic/claude-sonnet-4"),
+            coder_model: env_or("OPENROUTER_CODER_MODEL", "openai/gpt-4.1"),
+        };
+
+        let openai = ProviderConfig {
+            api_key: env_non_empty("OPENAI_API_KEY"),
+            base_url: env_or("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            planner_model: env_or("OPENAI_PLANNER_MODEL", "gpt-4.1-mini"),
+            coder_model: env_or("OPENAI_CODER_MODEL", "gpt-4.1"),
+        };
+
+        let anthropic = ProviderConfig {
+            api_key: env_non_empty("ANTHROPIC_API_KEY"),
+            base_url: env_or("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"),
+            planner_model: env_or("ANTHROPIC_PLANNER_MODEL", "claude-sonnet-4-20250514"),
+            coder_model: env_or("ANTHROPIC_CODER_MODEL", "claude-sonnet-4-20250514"),
+        };
+
         let nvidia = ProviderConfig {
             api_key: env_non_empty("NVIDIA_API_KEY"),
             base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
@@ -150,6 +176,20 @@ impl PezoConfig {
             base_url: env_or("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             planner_model: env_or("GROQ_PLANNER_MODEL", "llama-3.3-70b-versatile"),
             coder_model: env_or("GROQ_CODER_MODEL", "qwen/qwen3-32b"),
+        };
+
+        let xai = ProviderConfig {
+            api_key: env_non_empty("XAI_API_KEY"),
+            base_url: env_or("XAI_BASE_URL", "https://api.x.ai/v1"),
+            planner_model: env_or("XAI_PLANNER_MODEL", "grok-3-mini"),
+            coder_model: env_or("XAI_CODER_MODEL", "grok-3"),
+        };
+
+        let custom = ProviderConfig {
+            api_key: env_non_empty("CUSTOM_API_KEY"),
+            base_url: env_or("CUSTOM_BASE_URL", "https://openrouter.ai/api/v1"),
+            planner_model: env_or("CUSTOM_MODEL", "gpt-4o-mini"),
+            coder_model: env_or("CUSTOM_MODEL", "gpt-4o-mini"),
         };
 
         let sandbox_raw = PathBuf::from(env_or("PEZO_MCP_SANDBOX_ROOT", ".pezo/sandboxes"));
@@ -200,8 +240,13 @@ impl PezoConfig {
             state_path,
             workspace_dir,
             gemini,
+            openrouter,
+            openai,
+            anthropic,
             nvidia,
             groq,
+            xai,
+            custom,
             mcp,
             voice,
             web,
@@ -224,6 +269,24 @@ impl PezoConfig {
                 planner_model: "gemini-2.5-flash".to_string(),
                 coder_model: "gemini-2.5-flash".to_string(),
             },
+            openrouter: ProviderConfig {
+                api_key: None,
+                base_url: "https://openrouter.ai/api/v1".to_string(),
+                planner_model: "anthropic/claude-sonnet-4".to_string(),
+                coder_model: "openai/gpt-4.1".to_string(),
+            },
+            openai: ProviderConfig {
+                api_key: None,
+                base_url: "https://api.openai.com/v1".to_string(),
+                planner_model: "gpt-4.1-mini".to_string(),
+                coder_model: "gpt-4.1".to_string(),
+            },
+            anthropic: ProviderConfig {
+                api_key: None,
+                base_url: "https://api.anthropic.com/v1".to_string(),
+                planner_model: "claude-sonnet-4-20250514".to_string(),
+                coder_model: "claude-sonnet-4-20250514".to_string(),
+            },
             nvidia: ProviderConfig {
                 api_key: None,
                 base_url: "https://integrate.api.nvidia.com/v1".to_string(),
@@ -235,6 +298,18 @@ impl PezoConfig {
                 base_url: "https://api.groq.com/openai/v1".to_string(),
                 planner_model: "llama-3.3-70b-versatile".to_string(),
                 coder_model: "qwen/qwen3-32b".to_string(),
+            },
+            xai: ProviderConfig {
+                api_key: None,
+                base_url: "https://api.x.ai/v1".to_string(),
+                planner_model: "grok-3-mini".to_string(),
+                coder_model: "grok-3".to_string(),
+            },
+            custom: ProviderConfig {
+                api_key: None,
+                base_url: "https://openrouter.ai/api/v1".to_string(),
+                planner_model: "gpt-4o-mini".to_string(),
+                coder_model: "gpt-4o-mini".to_string(),
             },
             mcp: McpConfig {
                 registry_url: DEFAULT_MCP_REGISTRY_URL.to_string(),

@@ -7,7 +7,7 @@
     android:background="@color/pezo_bg"
     android:orientation="vertical">
 
-    <!-- Top AppBar with Back Arrow (Status bar inset applied dynamically) -->
+    <!-- Top AppBar with Back Arrow + Encrypted Count Pill (Status bar inset applied dynamically) -->
     <LinearLayout
         android:id="@+id/keysAppBarContainer"
         android:layout_width="match_parent"
@@ -22,11 +22,26 @@
             android:layout_height="56dp"
             app:navigationIcon="@drawable/ic_arrow_back"
             app:navigationIconTint="@color/pezo_text_primary"
-            app:title="@string/api_keys_title"
-            app:titleTextColor="@color/pezo_text_primary" />
+            app:title="API Keys"
+            app:titleTextColor="@color/pezo_text_primary">
+
+            <TextView
+                android:id="@+id/tvVaultBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:layout_marginEnd="12dp"
+                android:background="@drawable/bg_status_connected"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="0 Saved • AES-256"
+                android:textColor="@color/pezo_success"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </com.google.android.material.appbar.MaterialToolbar>
     </LinearLayout>
 
-    <!-- Scrollable Provider Cards -->
+    <!-- Scrollable Smart Auto-Detect + Famous Provider Cards -->
     <ScrollView
         android:id="@+id/scrollKeys"
         android:layout_width="match_parent"
@@ -38,25 +53,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:paddingHorizontal="14dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="18dp">
 
-            <!-- Encryption Banner -->
-            <TextView
-                android:id="@+id/tvKeysStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_card"
-                android:padding="12dp"
-                android:text="Encrypted via Android Keystore (AES256-GCM). Keys sync strictly to localhost .env (0600)."
-                android:textColor="@color/pezo_text_secondary"
-                android:textSize="12sp" />
-
-            <!-- Provider Card: Google Gemini -->
+            <!-- ✨ Smart Auto-Detect Quick-Add Card -->
             <LinearLayout
+                android:id="@+id/cardSmartDetect"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_card"
+                android:background="@drawable/bg_smart_paste_card"
                 android:orientation="vertical"
                 android:padding="14dp">
 
@@ -66,259 +72,100 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:contentDescription="Smart detect"
+                        android:src="@drawable/ic_sparkle" />
+
                     <TextView
-                        android:id="@+id/tvGeminiLabel"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="Google Gemini API"
+                        android:text="Smart Key Auto-Detect"
                         android:textColor="@color/pezo_text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestGemini"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                    <TextView
+                        android:id="@+id/tvEncryptionInfo"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="@string/test_connection"
-                        android:textSize="11sp"
-                        app:cornerRadius="10dp" />
+                        android:layout_height="wrap_content"
+                        android:text="AES-256-GCM"
+                        android:textColor="@color/pezo_accent"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="GEMINI_API_KEY"
-                    app:endIconMode="password_toggle">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etGeminiKey"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPassword"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
                 <TextView
-                    android:id="@+id/tvGeminiTestResult"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <!-- Provider Card: NVIDIA NIM -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:padding="14dp">
+                    android:text="Paste any OpenRouter, Anthropic, OpenAI, Gemini, NVIDIA, Groq, or xAI key — Pezo detects, encrypts &amp; routes it automatically."
+                    android:textColor="@color/pezo_text_secondary"
+                    android:textSize="12sp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_key_input"
                     android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="6dp">
 
-                    <TextView
-                        android:id="@+id/tvNvidiaLabel"
+                    <EditText
+                        android:id="@+id/etSmartKeyInput"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="match_parent"
                         android:layout_weight="1"
-                        android:text="NVIDIA NIM (MiniMax / GLM / Kimi / Nemotron)"
+                        android:background="@android:color/transparent"
+                        android:fontFamily="monospace"
+                        android:hint="sk-or-... / sk-ant-... / sk-... / AIza..."
+                        android:importantForAutofill="no"
+                        android:inputType="textNoSuggestions"
+                        android:singleLine="true"
                         android:textColor="@color/pezo_text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                        android:textColorHint="@color/pezo_text_muted"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestNvidia"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:id="@+id/btnSmartPaste"
+                        style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="wrap_content"
                         android:layout_height="34dp"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
-                        android:text="@string/test_connection"
+                        android:paddingHorizontal="10dp"
+                        android:text="Smart Paste"
                         android:textSize="11sp"
                         app:cornerRadius="10dp" />
                 </LinearLayout>
 
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="NVIDIA_API_KEY"
-                    app:endIconMode="password_toggle">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etNvidiaKey"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPassword"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
                 <TextView
-                    android:id="@+id/tvNvidiaTestResult"
+                    android:id="@+id/tvSmartResult"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="6dp"
                     android:textSize="11sp"
                     android:visibility="gone" />
             </LinearLayout>
 
-            <!-- Provider Card: Groq -->
+            <!-- Dynamic Famous Provider Cards Container -->
+            <LinearLayout
+                android:id="@+id/llProviderCards"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <!-- Custom OpenAI-Compatible Endpoint + Advanced Local Core & Voice -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:padding="14dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvGroqLabel"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Groq (LLM + Whisper STT)"
-                        android:textColor="@color/pezo_text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestGroq"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="@string/test_connection"
-                        android:textSize="11sp"
-                        app:cornerRadius="10dp" />
-                </LinearLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="GROQ_API_KEY"
-                    app:endIconMode="password_toggle">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etGroqKey"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPassword"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <TextView
-                    android:id="@+id/tvGroqTestResult"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <!-- Provider Card: Telegram Bot -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_card"
-                android:orientation="vertical"
-                android:padding="14dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvTelegramTokenLabel"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Telegram Bot Notifications"
-                        android:textColor="@color/pezo_text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestTelegram"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="@string/test_connection"
-                        android:textSize="11sp"
-                        app:cornerRadius="10dp" />
-                </LinearLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="TELEGRAM_BOT_TOKEN"
-                    app:endIconMode="password_toggle">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etTelegramToken"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPassword"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="TELEGRAM_CHAT_ID">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etTelegramChatId"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="text"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <TextView
-                    android:id="@+id/tvTelegramTestResult"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <!-- Advanced Local Core & Voice Settings -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="14dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="14dp">
@@ -326,40 +173,94 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Local Core &amp; Voice"
+                    android:text="Custom OpenAI Endpoint &amp; Core Settings"
                     android:textColor="@color/pezo_text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />
 
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="Localhost Core URL (http://127.0.0.1:7420)">
+                    android:layout_marginTop="2dp"
+                    android:text="Optional: connect DeepSeek, Together, Ollama, or custom proxies + Telegram Chat ID."
+                    android:textColor="@color/pezo_text_secondary"
+                    android:textSize="11sp" />
 
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etBaseUrl"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textUri"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                <EditText
+                    android:id="@+id/etCustomBaseUrl"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="Default Neural Voice (ar-EG-SalmaNeural)">
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="Custom Base URL (e.g. https://api.deepseek.com/v1)"
+                    android:inputType="textUri"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
 
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etDefaultVoice"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="text"
-                        android:textColor="@color/pezo_text_primary" />
-                </com.google.android.material.textfield.TextInputLayout>
+                <EditText
+                    android:id="@+id/etCustomApiKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_key_input"
+                    android:fontFamily="monospace"
+                    android:hint="Custom Provider API Key"
+                    android:inputType="textPassword"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/etTelegramChatId"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="TELEGRAM_CHAT_ID (optional numeric chat ID)"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/etBaseUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="Localhost Core URL (http://127.0.0.1:7420)"
+                    android:inputType="textUri"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/etDefaultVoice"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="Default Neural Voice (ar-EG-SalmaNeural)"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/tvSyncOutput"
@@ -367,7 +268,8 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:textColor="@color/pezo_success"
-                    android:textSize="12sp" />
+                    android:textSize="12sp"
+                    android:visibility="gone" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
@@ -399,9 +301,11 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:text="@string/save_and_sync_keys"
+            android:text="Save &amp; Verify All"
             android:textStyle="bold"
             app:backgroundTint="@color/pezo_primary"
-            app:cornerRadius="14dp" />
+            app:cornerRadius="14dp"
+            app:icon="@drawable/ic_lock"
+            app:iconGravity="textEnd" />
     </LinearLayout>
 </LinearLayout>

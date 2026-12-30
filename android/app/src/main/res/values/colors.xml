@@ -4,6 +4,7 @@
     <color name="pezo_surface">#131B2E</color>
     <color name="pezo_surface_elevated">#1A243B</color>
     <color name="pezo_stroke">#263452</color>
+    <color name="pezo_border">#263452</color>
     <color name="pezo_primary">#2563EB</color>
     <color name="pezo_primary_soft">#1E3A8A</color>
     <color name="pezo_accent">#38BDF8</color>

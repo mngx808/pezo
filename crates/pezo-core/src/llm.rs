@@ -22,8 +22,13 @@ pub enum LlmRole {
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     Gemini,
+    OpenRouter,
+    OpenAi,
+    Anthropic,
     NvidiaNim,
     Groq,
+    Xai,
+    Custom,
     Mock,
 }
 
@@ -31,8 +36,13 @@ impl std::fmt::Display for ProviderKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProviderKind::Gemini => write!(f, "gemini"),
+            ProviderKind::OpenRouter => write!(f, "openrouter"),
+            ProviderKind::OpenAi => write!(f, "openai"),
+            ProviderKind::Anthropic => write!(f, "anthropic"),
             ProviderKind::NvidiaNim => write!(f, "nvidia_nim"),
             ProviderKind::Groq => write!(f, "groq"),
+            ProviderKind::Xai => write!(f, "xai"),
+            ProviderKind::Custom => write!(f, "custom"),
             ProviderKind::Mock => write!(f, "mock"),
         }
     }
@@ -42,8 +52,13 @@ impl ProviderKind {
     pub fn from_str_opt(raw: &str) -> Option<Self> {
         match raw.trim().to_lowercase().as_str() {
             "gemini" | "google" => Some(ProviderKind::Gemini),
+            "openrouter" | "open_router" => Some(ProviderKind::OpenRouter),
+            "openai" | "open_ai" | "gpt" => Some(ProviderKind::OpenAi),
+            "anthropic" | "claude" => Some(ProviderKind::Anthropic),
             "nvidia" | "nvidia_nim" | "nim" => Some(ProviderKind::NvidiaNim),
             "groq" => Some(ProviderKind::Groq),
+            "xai" | "grok" => Some(ProviderKind::Xai),
+            "custom" | "openai_compatible" => Some(ProviderKind::Custom),
             "mock" => Some(ProviderKind::Mock),
             _ => None,
         }
@@ -114,6 +129,79 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             provider: ProviderKind::Gemini,
             supports_thinking: false,
             badge: "Ultra Fast".into(),
+        },
+        // OpenRouter (One key for Claude, GPT, Gemini, DeepSeek, Kimi)
+        ModelPreset {
+            id: "anthropic/claude-sonnet-4".into(),
+            label: "Claude Sonnet 4 (OR)".into(),
+            provider: ProviderKind::OpenRouter,
+            supports_thinking: true,
+            badge: "Flagship".into(),
+        },
+        ModelPreset {
+            id: "openai/gpt-4.1".into(),
+            label: "GPT-4.1 (OR)".into(),
+            provider: ProviderKind::OpenRouter,
+            supports_thinking: false,
+            badge: "OpenAI".into(),
+        },
+        ModelPreset {
+            id: "deepseek/deepseek-r1:free".into(),
+            label: "DeepSeek R1 Free (OR)".into(),
+            provider: ProviderKind::OpenRouter,
+            supports_thinking: true,
+            badge: "Free • Think".into(),
+        },
+        ModelPreset {
+            id: "google/gemini-2.5-pro".into(),
+            label: "Gemini 2.5 Pro (OR)".into(),
+            provider: ProviderKind::OpenRouter,
+            supports_thinking: true,
+            badge: "Google".into(),
+        },
+        // OpenAI Direct
+        ModelPreset {
+            id: "gpt-4.1".into(),
+            label: "GPT-4.1".into(),
+            provider: ProviderKind::OpenAi,
+            supports_thinking: false,
+            badge: "Flagship".into(),
+        },
+        ModelPreset {
+            id: "gpt-4.1-mini".into(),
+            label: "GPT-4.1 Mini".into(),
+            provider: ProviderKind::OpenAi,
+            supports_thinking: false,
+            badge: "Fast".into(),
+        },
+        ModelPreset {
+            id: "o4-mini".into(),
+            label: "OpenAI o4-mini".into(),
+            provider: ProviderKind::OpenAi,
+            supports_thinking: true,
+            badge: "Reasoning".into(),
+        },
+        // Anthropic Claude Direct
+        ModelPreset {
+            id: "claude-sonnet-4-20250514".into(),
+            label: "Claude Sonnet 4".into(),
+            provider: ProviderKind::Anthropic,
+            supports_thinking: true,
+            badge: "Claude • Think".into(),
+        },
+        ModelPreset {
+            id: "claude-3-7-sonnet-20250219".into(),
+            label: "Claude 3.7 Sonnet".into(),
+            provider: ProviderKind::Anthropic,
+            supports_thinking: true,
+            badge: "Extended Think".into(),
+        },
+        ModelPreset {
+            id: "claude-3-5-haiku-20241022".into(),
+            label: "Claude 3.5 Haiku".into(),
+            provider: ProviderKind::Anthropic,
+            supports_thinking: false,
+            badge: "Fast".into(),
         },
         // NVIDIA NIM (MiniMax, GLM, Kimi, Nemotron, DeepSeek, Qwen, Llama)
         ModelPreset {
@@ -186,6 +274,21 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             provider: ProviderKind::Groq,
             supports_thinking: true,
             badge: "Reasoning".into(),
+        },
+        // xAI Grok
+        ModelPreset {
+            id: "grok-3-mini".into(),
+            label: "Grok 3 Mini".into(),
+            provider: ProviderKind::Xai,
+            supports_thinking: true,
+            badge: "xAI • Think".into(),
+        },
+        ModelPreset {
+            id: "grok-3".into(),
+            label: "Grok 3".into(),
+            provider: ProviderKind::Xai,
+            supports_thinking: false,
+            badge: "xAI".into(),
         },
     ]
 }
@@ -293,14 +396,20 @@ pub trait LlmClient: Send + Sync {
     ) -> ProviderTestResult;
 }
 
-/// OpenAI-compatible Multi-LLM Router supporting Gemini API, NVIDIA NIM, and Groq
-/// with automatic quota/error fallback, custom model override, and Thinking/Reasoning controls.
+/// Multi-LLM Router supporting Gemini, OpenRouter, OpenAI, Anthropic (native Messages API),
+/// NVIDIA NIM, Groq, xAI Grok, and Custom OpenAI-compatible endpoints with automatic fallback
+/// and Thinking/Reasoning controls.
 #[derive(Clone)]
 pub struct MultiLlmRouter {
     http: reqwest::Client,
     gemini: ProviderConfig,
+    openrouter: ProviderConfig,
+    openai: ProviderConfig,
+    anthropic: ProviderConfig,
     nvidia: ProviderConfig,
     groq: ProviderConfig,
+    xai: ProviderConfig,
+    custom: ProviderConfig,
 }
 
 impl MultiLlmRouter {
@@ -312,18 +421,53 @@ impl MultiLlmRouter {
         Ok(Self {
             http,
             gemini: config.gemini.clone(),
+            openrouter: config.openrouter.clone(),
+            openai: config.openai.clone(),
+            anthropic: config.anthropic.clone(),
             nvidia: config.nvidia.clone(),
             groq: config.groq.clone(),
+            xai: config.xai.clone(),
+            custom: config.custom.clone(),
         })
+    }
+
+    fn all_kinds() -> &'static [ProviderKind] {
+        &[
+            ProviderKind::Gemini,
+            ProviderKind::OpenRouter,
+            ProviderKind::OpenAi,
+            ProviderKind::Anthropic,
+            ProviderKind::NvidiaNim,
+            ProviderKind::Groq,
+            ProviderKind::Xai,
+            ProviderKind::Custom,
+        ]
     }
 
     fn config_for(&self, kind: ProviderKind) -> Option<&ProviderConfig> {
         match kind {
             ProviderKind::Gemini => Some(&self.gemini),
+            ProviderKind::OpenRouter => Some(&self.openrouter),
+            ProviderKind::OpenAi => Some(&self.openai),
+            ProviderKind::Anthropic => Some(&self.anthropic),
             ProviderKind::NvidiaNim => Some(&self.nvidia),
             ProviderKind::Groq => Some(&self.groq),
+            ProviderKind::Xai => Some(&self.xai),
+            ProviderKind::Custom => Some(&self.custom),
             ProviderKind::Mock => None,
         }
+    }
+
+    fn effective_base_url(&self, kind: ProviderKind, cfg: &ProviderConfig) -> String {
+        if kind == ProviderKind::Custom {
+            if let Ok(live) = std::env::var("CUSTOM_BASE_URL") {
+                let t = live.trim();
+                if !t.is_empty() {
+                    return t.trim_end_matches('/').to_string();
+                }
+            }
+        }
+        cfg.base_url.trim_end_matches('/').to_string()
     }
 
     fn route_order(&self, request: &LlmRequest) -> Vec<(ProviderKind, &ProviderConfig)> {
@@ -332,7 +476,7 @@ impl MultiLlmRouter {
             if let Some(cfg) = self.config_for(preferred) {
                 order.push((preferred, cfg));
             }
-            for fallback in [ProviderKind::Gemini, ProviderKind::NvidiaNim, ProviderKind::Groq] {
+            for &fallback in Self::all_kinds() {
                 if fallback != preferred {
                     if let Some(cfg) = self.config_for(fallback) {
                         order.push((fallback, cfg));
@@ -342,38 +486,186 @@ impl MultiLlmRouter {
             return order;
         }
 
-        match request.role {
-            LlmRole::Planner => vec![
-                (ProviderKind::Gemini, &self.gemini),
-                (ProviderKind::NvidiaNim, &self.nvidia),
-                (ProviderKind::Groq, &self.groq),
+        let preferred_list = match request.role {
+            LlmRole::Planner => [
+                ProviderKind::Gemini,
+                ProviderKind::OpenRouter,
+                ProviderKind::Anthropic,
+                ProviderKind::OpenAi,
+                ProviderKind::NvidiaNim,
+                ProviderKind::Groq,
+                ProviderKind::Xai,
+                ProviderKind::Custom,
             ],
-            LlmRole::Coder => vec![
-                (ProviderKind::NvidiaNim, &self.nvidia),
-                (ProviderKind::Gemini, &self.gemini),
-                (ProviderKind::Groq, &self.groq),
+            LlmRole::Coder => [
+                ProviderKind::NvidiaNim,
+                ProviderKind::Anthropic,
+                ProviderKind::OpenRouter,
+                ProviderKind::OpenAi,
+                ProviderKind::Gemini,
+                ProviderKind::Groq,
+                ProviderKind::Xai,
+                ProviderKind::Custom,
             ],
-        }
+        };
+
+        preferred_list
+            .into_iter()
+            .filter_map(|k| self.config_for(k).map(|c| (k, c)))
+            .collect()
     }
 
     fn resolve_provider_key(&self, kind: ProviderKind, cfg: &ProviderConfig) -> Option<String> {
-        cfg.api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_string)
+        let env_name = match kind {
+            ProviderKind::Gemini => Some("GEMINI_API_KEY"),
+            ProviderKind::OpenRouter => Some("OPENROUTER_API_KEY"),
+            ProviderKind::OpenAi => Some("OPENAI_API_KEY"),
+            ProviderKind::Anthropic => Some("ANTHROPIC_API_KEY"),
+            ProviderKind::NvidiaNim => Some("NVIDIA_API_KEY"),
+            ProviderKind::Groq => Some("GROQ_API_KEY"),
+            ProviderKind::Xai => Some("XAI_API_KEY"),
+            ProviderKind::Custom => Some("CUSTOM_API_KEY"),
+            ProviderKind::Mock => None,
+        };
+
+        env_name
+            .and_then(|name| std::env::var(name).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .or_else(|| {
-                let env_name = match kind {
-                    ProviderKind::Gemini => "GEMINI_API_KEY",
-                    ProviderKind::NvidiaNim => "NVIDIA_API_KEY",
-                    ProviderKind::Groq => "GROQ_API_KEY",
-                    ProviderKind::Mock => return None,
-                };
-                std::env::var(env_name)
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                cfg.api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
             })
+    }
+
+    async fn call_anthropic(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        request: &LlmRequest,
+    ) -> Result<(String, Option<String>, String)> {
+        let mut system_parts = Vec::new();
+        let mut messages = Vec::new();
+        for msg in &request.messages {
+            if msg.role == "system" {
+                system_parts.push(msg.content.as_str());
+            } else {
+                let role = if msg.role == "assistant" {
+                    "assistant"
+                } else {
+                    "user"
+                };
+                messages.push(json!({ "role": role, "content": msg.content }));
+            }
+        }
+        if messages.is_empty() {
+            messages.push(json!({ "role": "user", "content": "Hello" }));
+        }
+
+        let max_tokens = match request.thinking {
+            ThinkingEffort::High => request.max_tokens.unwrap_or(8192).max(4096),
+            ThinkingEffort::Medium => request.max_tokens.unwrap_or(4096).max(2500),
+            ThinkingEffort::Low => request.max_tokens.unwrap_or(2048).max(1500),
+            ThinkingEffort::Off => request.max_tokens.unwrap_or(2048),
+        };
+
+        let mut body = json!({
+            "model": model,
+            "max_tokens": max_tokens,
+            "messages": messages,
+        });
+
+        if !system_parts.is_empty() {
+            body["system"] = json!(system_parts.join("\n\n"));
+        }
+
+        match request.thinking {
+            ThinkingEffort::Off => {
+                body["temperature"] = json!(request.temperature);
+            }
+            ThinkingEffort::Low => {
+                body["thinking"] = json!({ "type": "enabled", "budget_tokens": 1024 });
+            }
+            ThinkingEffort::Medium => {
+                body["thinking"] = json!({ "type": "enabled", "budget_tokens": 2048 });
+            }
+            ThinkingEffort::High => {
+                body["thinking"] = json!({ "type": "enabled", "budget_tokens": 4096 });
+            }
+        }
+
+        let url = format!("{base_url}/messages");
+        let resp = self
+            .http
+            .post(&url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| PezoError::Llm(format!("anthropic network error: {e}")))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let err_body = resp.text().await.unwrap_or_default();
+            let preview: String = err_body.chars().take(240).collect();
+            return Err(PezoError::Llm(format!(
+                "anthropic ({model}) HTTP error [{status}]: {preview}"
+            )));
+        }
+
+        let parsed: Value = resp
+            .json()
+            .await
+            .map_err(|e| PezoError::Llm(format!("anthropic invalid JSON response: {e}")))?;
+
+        let mut thinking_parts = Vec::new();
+        let mut text_parts = Vec::new();
+        if let Some(blocks) = parsed["content"].as_array() {
+            for block in blocks {
+                match block["type"].as_str() {
+                    Some("thinking") => {
+                        if let Some(t) = block["thinking"].as_str() {
+                            if !t.trim().is_empty() {
+                                thinking_parts.push(t.trim().to_string());
+                            }
+                        }
+                    }
+                    Some("text") => {
+                        if let Some(t) = block["text"].as_str() {
+                            if !t.trim().is_empty() {
+                                text_parts.push(t.trim().to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let thinking = if thinking_parts.is_empty() {
+            None
+        } else {
+            Some(thinking_parts.join("\n\n"))
+        };
+        let text = text_parts.join("\n\n");
+        if text.is_empty() && thinking.is_none() {
+            return Err(PezoError::Llm("anthropic returned empty completion".into()));
+        }
+
+        Ok((
+            if text.is_empty() {
+                thinking.clone().unwrap_or_default()
+            } else {
+                text
+            },
+            thinking,
+            model.to_string(),
+        ))
     }
 
     async fn call_provider(
@@ -384,7 +676,9 @@ impl MultiLlmRouter {
         use_model_override: bool,
     ) -> Result<(String, Option<String>, String)> {
         let api_key = self.resolve_provider_key(kind, cfg).ok_or_else(|| {
-            PezoError::Llm(format!("{kind} API key is not configured — add it in Keys settings"))
+            PezoError::Llm(format!(
+                "{kind} API key is not configured — add it in API Keys settings"
+            ))
         })?;
 
         let model = if use_model_override {
@@ -404,7 +698,12 @@ impl MultiLlmRouter {
             }
         };
 
-        let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+        let base_url = self.effective_base_url(kind, cfg);
+        if kind == ProviderKind::Anthropic {
+            return self.call_anthropic(&base_url, &api_key, model, request).await;
+        }
+
+        let url = format!("{base_url}/chat/completions");
         let mut body = json!({
             "model": model,
             "messages": request.messages,
@@ -416,9 +715,25 @@ impl MultiLlmRouter {
 
         // Wire Thinking / Reasoning Effort to each provider's reasoning controls.
         match (kind, request.thinking) {
-            (ProviderKind::Gemini | ProviderKind::Groq, ThinkingEffort::Off) => {}
-            (ProviderKind::Gemini | ProviderKind::Groq, effort) => {
+            (
+                ProviderKind::Gemini
+                | ProviderKind::Groq
+                | ProviderKind::OpenAi
+                | ProviderKind::Xai
+                | ProviderKind::OpenRouter,
+                ThinkingEffort::Off,
+            ) => {}
+            (
+                ProviderKind::Gemini
+                | ProviderKind::Groq
+                | ProviderKind::OpenAi
+                | ProviderKind::Xai,
+                effort,
+            ) => {
                 body["reasoning_effort"] = json!(effort.as_str());
+            }
+            (ProviderKind::OpenRouter, effort) => {
+                body["reasoning"] = json!({ "effort": effort.as_str() });
             }
             (ProviderKind::NvidiaNim, ThinkingEffort::Off) => {
                 body["chat_template_kwargs"] = json!({ "thinking": false });
@@ -430,10 +745,14 @@ impl MultiLlmRouter {
             _ => {}
         }
 
-        let resp = self
-            .http
-            .post(&url)
-            .bearer_auth(&api_key)
+        let mut req_builder = self.http.post(&url).bearer_auth(&api_key);
+        if kind == ProviderKind::OpenRouter {
+            req_builder = req_builder
+                .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                .header("X-Title", "Pezo Agent");
+        }
+
+        let resp = req_builder
             .json(&body)
             .send()
             .await
@@ -551,7 +870,7 @@ impl LlmClient for MultiLlmRouter {
 
         if !any_configured {
             return Err(PezoError::Llm(
-                "No LLM API key configured yet. Open Keys settings and add GEMINI_API_KEY, NVIDIA_API_KEY, or GROQ_API_KEY.".into(),
+                "No LLM API key configured yet. Open API Keys settings and paste any OpenRouter, OpenAI, Anthropic, Gemini, NVIDIA, Groq, or xAI key.".into(),
             ));
         }
 
@@ -562,35 +881,19 @@ impl LlmClient for MultiLlmRouter {
     }
 
     fn provider_statuses(&self) -> Vec<ProviderStatus> {
-        vec![
-            ProviderStatus {
-                provider: ProviderKind::Gemini,
-                configured: self
-                    .resolve_provider_key(ProviderKind::Gemini, &self.gemini)
-                    .is_some(),
-                base_url: self.gemini.base_url.clone(),
-                planner_model: self.gemini.planner_model.clone(),
-                coder_model: self.gemini.coder_model.clone(),
-            },
-            ProviderStatus {
-                provider: ProviderKind::NvidiaNim,
-                configured: self
-                    .resolve_provider_key(ProviderKind::NvidiaNim, &self.nvidia)
-                    .is_some(),
-                base_url: self.nvidia.base_url.clone(),
-                planner_model: self.nvidia.planner_model.clone(),
-                coder_model: self.nvidia.coder_model.clone(),
-            },
-            ProviderStatus {
-                provider: ProviderKind::Groq,
-                configured: self
-                    .resolve_provider_key(ProviderKind::Groq, &self.groq)
-                    .is_some(),
-                base_url: self.groq.base_url.clone(),
-                planner_model: self.groq.planner_model.clone(),
-                coder_model: self.groq.coder_model.clone(),
-            },
-        ]
+        Self::all_kinds()
+            .iter()
+            .filter_map(|&kind| {
+                let cfg = self.config_for(kind)?;
+                Some(ProviderStatus {
+                    provider: kind,
+                    configured: self.resolve_provider_key(kind, cfg).is_some(),
+                    base_url: self.effective_base_url(kind, cfg),
+                    planner_model: cfg.planner_model.clone(),
+                    coder_model: cfg.coder_model.clone(),
+                })
+            })
+            .collect()
     }
 
     async fn test_provider(
@@ -623,9 +926,24 @@ impl LlmClient for MultiLlmRouter {
             };
         };
 
-        // Lightweight `/models` auth check (0 tokens billed!)
-        let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
-        match self.http.get(&url).bearer_auth(&api_key).send().await {
+        let base_url = self.effective_base_url(provider, cfg);
+        let url = format!("{base_url}/models");
+        let req = if provider == ProviderKind::Anthropic {
+            self.http
+                .get(&url)
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", "2023-06-01")
+        } else if provider == ProviderKind::OpenRouter {
+            self.http
+                .get(&url)
+                .bearer_auth(&api_key)
+                .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                .header("X-Title", "Pezo Agent")
+        } else {
+            self.http.get(&url).bearer_auth(&api_key)
+        };
+
+        match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
                 let latency_ms = start.elapsed().as_millis() as u64;
@@ -737,5 +1055,77 @@ mod tests {
 
         let check = router.test_provider(ProviderKind::NvidiaNim, None).await;
         assert!(check.ok);
+    }
+
+    #[tokio::test]
+    async fn anthropic_native_messages_thinking_and_key_test_work() {
+        let anthropic_app = Router::new()
+            .route(
+                "/messages",
+                post(|headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+                        Some("sk-ant-test-key")
+                    );
+                    assert_eq!(
+                        headers.get("anthropic-version").and_then(|v| v.to_str().ok()),
+                        Some("2023-06-01")
+                    );
+                    assert_eq!(body["thinking"]["type"], "enabled");
+                    Json(json!({
+                        "content": [
+                            { "type": "thinking", "thinking": "Reasoning in Claude extended thinking" },
+                            { "type": "text", "text": "أهلاً من Claude!" }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/models",
+                get(|headers: axum::http::HeaderMap| async move {
+                    assert_eq!(
+                        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+                        Some("sk-ant-test-key")
+                    );
+                    Json(json!({ "data": [] }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, anthropic_app).await.unwrap();
+        });
+
+        let mut cfg = PezoConfig::for_paths("test.db".into(), "state.json".into(), ".".into());
+        cfg.anthropic.api_key = Some("sk-ant-test-key".into());
+        cfg.anthropic.base_url = format!("http://{addr}");
+
+        let router = MultiLlmRouter::from_config(&cfg).unwrap();
+        let check = router.test_provider(ProviderKind::Anthropic, None).await;
+        assert!(check.ok);
+
+        let resp = router
+            .complete(LlmRequest {
+                role: LlmRole::Planner,
+                messages: vec![
+                    ChatMessage::system("You are Pezo"),
+                    ChatMessage::user("مرحبا"),
+                ],
+                temperature: 0.3,
+                max_tokens: Some(1024),
+                provider_override: Some(ProviderKind::Anthropic),
+                model_override: Some("claude-sonnet-4-20250514".into()),
+                thinking: ThinkingEffort::High,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(resp.provider, ProviderKind::Anthropic);
+        assert_eq!(resp.content, "أهلاً من Claude!");
+        assert_eq!(
+            resp.thinking.as_deref(),
+            Some("Reasoning in Claude extended thinking")
+        );
     }
 }

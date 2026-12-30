@@ -1,186 +1,429 @@
 package com.pezo.agent.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.LayoutInflater
 import android.view.View
-import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.button.MaterialButton
 import com.pezo.agent.PezoApp
+import com.pezo.agent.R
 import com.pezo.agent.databinding.ActivityApiKeysBinding
+import com.pezo.agent.databinding.ItemProviderKeyCardBinding
+import com.pezo.agent.security.ProviderKeySpec
+import com.pezo.agent.security.SmartKeyDetector
 import com.pezo.agent.sync.BrainSyncManager
 import kotlinx.coroutines.launch
 
 /**
- * Secure API Keys & Portable Brain Sync screen backed by Android Keystore (`EncryptedSharedPreferences`),
- * with show/hide toggles, per-provider live Test Connection checks, and strict WindowInsets protection.
+ * Smart Encrypted API Keys & Providers Vault.
+ * Features:
+ * - Resilient AES-256-GCM storage with masked previews (never wipes visible confirmation after save)
+ * - Smart Auto-Detect Paste (recognizes OpenRouter, Anthropic, OpenAI, Gemini, NVIDIA, Groq, xAI, GitHub, Telegram)
+ * - Direct official "Get Key ↗" links per provider
+ * - Inline Paste, Show/Hide Eye, Delete, and live zero-token Test Connection per provider
  */
 class ApiKeysSettingsActivity : AppCompatActivity() {
 
     internal lateinit var binding: ActivityApiKeysBinding
+    internal val cardHolders = LinkedHashMap<String, ProviderCardHolder>()
     private val app get() = application as PezoApp
+    private var coreStatusMap: Map<String, Boolean> = emptyMap()
+
+    internal class ProviderCardHolder(
+        val spec: ProviderKeySpec,
+        val card: ItemProviderKeyCardBinding,
+        var showingMask: Boolean = false,
+        var revealed: Boolean = false,
+        var verifiedOk: Boolean = false,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityApiKeysBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // CRITICAL: keep top AppBar below status bar and Save & Sync Securely cleanly above nav bar / IME
         applySafeSystemBarInsets(binding.keysAppBarContainer, binding.keysBottomBar)
-
         binding.toolbarKeys.setNavigationOnClickListener { finish() }
 
-        binding.etBaseUrl.setText(app.keyStore.getBaseUrl())
-        binding.etDefaultVoice.setText(app.keyStore.getDefaultVoice())
-        refreshKeyLabels(emptyMap())
+        binding.tvEncryptionInfo.text = app.keyStore.encryptionModeLabel()
+        setupSmartDetectBar()
+        buildProviderCards()
+        loadAdvancedFields()
+        refreshAllCardStates()
         fetchCoreKeyStatus()
 
-        binding.btnTestGemini.setOnClickListener {
-            testProvider(
-                provider = "gemini",
-                enteredKey = binding.etGeminiKey.text?.toString(),
-                button = binding.btnTestGemini,
-                resultView = binding.tvGeminiTestResult,
-            )
-        }
-        binding.btnTestNvidia.setOnClickListener {
-            testProvider(
-                provider = "nvidia",
-                enteredKey = binding.etNvidiaKey.text?.toString(),
-                button = binding.btnTestNvidia,
-                resultView = binding.tvNvidiaTestResult,
-            )
-        }
-        binding.btnTestGroq.setOnClickListener {
-            testProvider(
-                provider = "groq",
-                enteredKey = binding.etGroqKey.text?.toString(),
-                button = binding.btnTestGroq,
-                resultView = binding.tvGroqTestResult,
-            )
-        }
-        binding.btnTestTelegram.setOnClickListener {
-            testProvider(
-                provider = "telegram",
-                enteredKey = binding.etTelegramToken.text?.toString(),
-                button = binding.btnTestTelegram,
-                resultView = binding.tvTelegramTestResult,
-            )
-        }
-
-        binding.btnSaveKeys.setOnClickListener { saveAndSyncKeys() }
+        binding.btnSaveKeys.setOnClickListener { saveAndVerifyAll() }
         binding.btnSyncBrain.setOnClickListener { triggerBrainSync() }
     }
 
-    private fun testProvider(
-        provider: String,
-        enteredKey: String?,
-        button: MaterialButton,
-        resultView: TextView,
-    ) {
-        button.isEnabled = false
-        resultView.visibility = View.VISIBLE
-        resultView.setTextColor(0xFF94A3B8.toInt())
-        resultView.text = "Testing $provider connection…"
-
-        lifecycleScope.launch {
-            runCatching { app.api.testKeyConnection(provider, enteredKey?.trim()?.takeIf { it.isNotEmpty() }) }
-                .onSuccess { res ->
-                    if (res.ok) {
-                        resultView.setTextColor(0xFF34D399.toInt())
-                        resultView.text = "✓ ${res.message} (${res.latencyMs}ms)"
-                    } else {
-                        resultView.setTextColor(0xFFF87171.toInt())
-                        resultView.text = "✗ ${res.message}"
-                    }
-                }
-                .onFailure { err ->
-                    resultView.setTextColor(0xFFF87171.toInt())
-                    resultView.text = "✗ ${err.message}"
-                }
-            button.isEnabled = true
+    private fun setupSmartDetectBar() {
+        binding.btnSmartPaste.setOnClickListener {
+            val typed = binding.etSmartKeyInput.text?.toString()?.trim().orEmpty()
+            val candidate = if (typed.isNotEmpty()) typed else readClipboardText().orEmpty()
+            if (candidate.isBlank()) {
+                showSmartFeedback(false, "Clipboard is empty — copy any API key first or paste it above.")
+                return@setOnClickListener
+            }
+            handleSmartDetect(candidate)
         }
     }
 
-    private fun refreshKeyLabels(coreMap: Map<String, Boolean>) {
-        fun badge(title: String, name: String): String {
-            val localOk = app.keyStore.isConfigured(name)
-            val coreOk = coreMap[name] == true
-            val state = when {
-                localOk && coreOk -> "✓ Synced"
-                localOk -> "✓ Saved"
-                coreOk -> "✓ Core OK"
-                else -> "Not set"
-            }
-            return "$title • $state"
+    internal fun handleSmartDetect(rawText: String) {
+        val detected = SmartKeyDetector.detect(rawText)
+        if (detected == null) {
+            showSmartFeedback(
+                false,
+                "Could not auto-detect provider prefix. Paste directly inside the provider's card below.",
+            )
+            return
         }
-        binding.tvGeminiLabel.text = badge("Google Gemini API", "GEMINI_API_KEY")
-        binding.tvNvidiaLabel.text = badge("NVIDIA NIM", "NVIDIA_API_KEY")
-        binding.tvGroqLabel.text = badge("Groq (LLM + Whisper)", "GROQ_API_KEY")
-        binding.tvTelegramTokenLabel.text = badge("Telegram Bot", "TELEGRAM_BOT_TOKEN")
+
+        val envKey = detected.spec.envKey
+        app.keyStore.saveApiKey(envKey, detected.cleanedKey)
+        binding.etSmartKeyInput.text?.clear()
+
+        // Auto-switch active chat provider if it's an LLM provider
+        if (detected.spec.supportsTest && detected.spec.providerId != "telegram") {
+            app.keyStore.setSelectedProvider(detected.spec.providerId)
+            val firstPreset = ModelPickerBinder.defaultPresets()
+                .firstOrNull { it.provider == detected.spec.providerId }
+            if (firstPreset != null) {
+                app.keyStore.setSelectedModel(firstPreset.id)
+            }
+        }
+
+        val masked = app.keyStore.getMaskedKey(envKey).orEmpty()
+        showSmartFeedback(
+            true,
+            "✓ Auto-detected ${detected.spec.displayName} ($masked) — Encrypted in Vault!",
+        )
+
+        cardHolders[envKey]?.let { holder ->
+            holder.revealed = false
+            applyCardVisualState(holder)
+        }
+        updateHeaderVaultBadge()
+        syncAllToCoreAndOptionallyTest(detected.spec)
+    }
+
+    private fun showSmartFeedback(ok: Boolean, message: String) {
+        binding.tvSmartResult.visibility = View.VISIBLE
+        binding.tvSmartResult.setTextColor(if (ok) 0xFF34D399.toInt() else 0xFFFBBF24.toInt())
+        binding.tvSmartResult.text = message
+    }
+
+    private fun buildProviderCards() {
+        val container = binding.llProviderCards
+        container.removeAllViews()
+        cardHolders.clear()
+
+        val inflater = LayoutInflater.from(this)
+        for (spec in SmartKeyDetector.FAMOUS_PROVIDERS) {
+            val card = ItemProviderKeyCardBinding.inflate(inflater, container, false)
+            val holder = ProviderCardHolder(spec, card)
+            cardHolders[spec.envKey] = holder
+
+            card.providerIconBg.background = McpIconResolver.createCircleBadge(spec.accentColorHex)
+            card.ivProviderIcon.setImageResource(spec.iconRes)
+            ImageViewCompat.setImageTintList(card.ivProviderIcon, ColorStateList.valueOf(0xFFFFFFFF.toInt()))
+            card.tvProviderTitle.text = spec.displayName
+            card.tvProviderSubtitle.text = spec.subtitle
+            card.etKeyInput.hint = spec.placeholder
+            card.btnTestProvider.visibility = if (spec.supportsTest) View.VISIBLE else View.GONE
+
+            // Clear masked preview automatically when user starts typing a brand-new key
+            card.etKeyInput.setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus && holder.showingMask) {
+                    holder.showingMask = false
+                    card.etKeyInput.setText("")
+                    card.etKeyInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+            }
+
+            card.etKeyInput.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val hasTyped = !holder.showingMask && !s.isNullOrBlank()
+                    card.btnSaveSingle.visibility = if (hasTyped) View.VISIBLE else View.GONE
+                }
+            })
+
+            card.btnPasteKey.setOnClickListener {
+                val clip = readClipboardText()
+                if (clip.isNullOrBlank()) {
+                    Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val cleaned = SmartKeyDetector.cleanPastedKey(clip)
+                val detected = SmartKeyDetector.detect(cleaned)
+                if (detected != null && detected.spec.envKey != spec.envKey) {
+                    // Smart routing: user pasted a key belonging to another famous provider!
+                    handleSmartDetect(cleaned)
+                    return@setOnClickListener
+                }
+                saveSingleKey(holder, cleaned)
+            }
+
+            card.btnSaveSingle.setOnClickListener {
+                val raw = card.etKeyInput.text?.toString().orEmpty()
+                val cleaned = SmartKeyDetector.cleanPastedKey(raw)
+                if (cleaned.isNotEmpty()) {
+                    saveSingleKey(holder, cleaned)
+                }
+            }
+
+            card.btnToggleEye.setOnClickListener {
+                if (holder.showingMask || !holder.revealed) {
+                    val raw = if (holder.showingMask) {
+                        app.keyStore.getRawKey(spec.envKey)
+                    } else {
+                        card.etKeyInput.text?.toString()?.takeIf { it.isNotBlank() }
+                            ?: app.keyStore.getRawKey(spec.envKey)
+                    }
+                    if (!raw.isNullOrEmpty()) {
+                        holder.showingMask = false
+                        holder.revealed = true
+                        card.etKeyInput.inputType =
+                            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        card.etKeyInput.setText(raw)
+                        card.etKeyInput.setSelection(raw.length)
+                        card.btnToggleEye.setImageResource(R.drawable.ic_eye_off)
+                        card.btnSaveSingle.visibility = View.GONE
+                    }
+                } else {
+                    holder.revealed = false
+                    applyCardVisualState(holder)
+                }
+            }
+
+            card.btnDeleteKey.setOnClickListener {
+                app.keyStore.deleteApiKey(spec.envKey)
+                holder.verifiedOk = false
+                holder.revealed = false
+                holder.showingMask = false
+                card.tvTestResult.visibility = View.GONE
+                applyCardVisualState(holder)
+                updateHeaderVaultBadge()
+                lifecycleScope.launch {
+                    runCatching { app.api.syncKeysToCore(mapOf(spec.envKey to "")) }
+                        .onSuccess { coreStatusMap = it; refreshAllCardStates() }
+                }
+                Toast.makeText(this, "Removed ${spec.displayName} key", Toast.LENGTH_SHORT).show()
+            }
+
+            card.btnGetKeyLink.setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(spec.getKeyUrl)))
+                }.onFailure {
+                    Toast.makeText(this, spec.getKeyUrl, Toast.LENGTH_LONG).show()
+                }
+            }
+
+            card.btnTestProvider.setOnClickListener {
+                val entered = if (!holder.showingMask) {
+                    SmartKeyDetector.cleanPastedKey(card.etKeyInput.text?.toString().orEmpty())
+                        .takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val keyToTest = entered ?: app.keyStore.getRawKey(spec.envKey)
+                if (entered != null) {
+                    app.keyStore.saveApiKey(spec.envKey, entered)
+                }
+                testSingleProvider(holder, keyToTest)
+            }
+
+            container.addView(card.root)
+        }
+    }
+
+    private fun saveSingleKey(holder: ProviderCardHolder, cleanedKey: String) {
+        app.keyStore.saveApiKey(holder.spec.envKey, cleanedKey)
+        holder.revealed = false
+        applyCardVisualState(holder)
+        updateHeaderVaultBadge()
+        Toast.makeText(this, "✓ ${holder.spec.displayName} encrypted & saved", Toast.LENGTH_SHORT).show()
+        syncAllToCoreAndOptionallyTest(holder.spec)
+    }
+
+    private fun syncAllToCoreAndOptionallyTest(testSpec: ProviderKeySpec? = null) {
+        val toSync = app.keyStore.exportNonEmptyKeysForLocalSync()
+        lifecycleScope.launch {
+            if (toSync.isNotEmpty()) {
+                runCatching { app.api.syncKeysToCore(toSync) }
+                    .onSuccess { coreStatusMap = it; refreshAllCardStates() }
+            }
+            if (testSpec != null && testSpec.supportsTest) {
+                cardHolders[testSpec.envKey]?.let { holder ->
+                    testSingleProvider(holder, app.keyStore.getRawKey(testSpec.envKey))
+                }
+            }
+        }
+    }
+
+    private fun testSingleProvider(holder: ProviderCardHolder, apiKey: String?) {
+        val card = holder.card
+        card.btnTestProvider.isEnabled = false
+        card.tvTestResult.visibility = View.VISIBLE
+        card.tvTestResult.setTextColor(0xFF94A3B8.toInt())
+        card.tvTestResult.text = "Testing ${holder.spec.displayName}…"
+
+        lifecycleScope.launch {
+            runCatching { app.api.testKeyConnection(holder.spec.providerId, apiKey) }
+                .onSuccess { res ->
+                    holder.verifiedOk = res.ok
+                    if (res.ok) {
+                        card.tvTestResult.setTextColor(0xFF34D399.toInt())
+                        card.tvTestResult.text = "✓ ${res.message}"
+                        card.btnTestProvider.text = "✓ ${res.latencyMs}ms"
+                    } else {
+                        card.tvTestResult.setTextColor(0xFFF87171.toInt())
+                        card.tvTestResult.text = "✗ ${res.message}"
+                        card.btnTestProvider.text = "Retry"
+                    }
+                    applyCardVisualState(holder)
+                }
+                .onFailure { err ->
+                    holder.verifiedOk = false
+                    card.tvTestResult.setTextColor(0xFFF87171.toInt())
+                    card.tvTestResult.text = "✗ ${err.message}"
+                    card.btnTestProvider.text = "Retry"
+                }
+            card.btnTestProvider.isEnabled = true
+        }
+    }
+
+    internal fun applyCardVisualState(holder: ProviderCardHolder) {
+        val card = holder.card
+        val envKey = holder.spec.envKey
+        val localSaved = app.keyStore.isConfigured(envKey)
+        val coreOk = coreStatusMap[envKey] == true
+        val masked = app.keyStore.getMaskedKey(envKey)
+
+        when {
+            holder.verifiedOk || (localSaved && coreOk) -> {
+                card.tvStatusPill.text = "● Connected"
+                card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_connected)
+                card.tvStatusPill.setTextColor(0xFF34D399.toInt())
+            }
+            localSaved -> {
+                card.tvStatusPill.text = "✓ Encrypted"
+                card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_connected)
+                card.tvStatusPill.setTextColor(0xFF38BDF8.toInt())
+            }
+            else -> {
+                card.tvStatusPill.text = "Not Set"
+                card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_muted)
+                card.tvStatusPill.setTextColor(0xFF94A3B8.toInt())
+            }
+        }
+
+        card.btnDeleteKey.visibility = if (localSaved) View.VISIBLE else View.GONE
+        card.btnToggleEye.setImageResource(if (holder.revealed) R.drawable.ic_eye_off else R.drawable.ic_eye)
+
+        if (localSaved && !holder.revealed && masked != null) {
+            holder.showingMask = true
+            card.etKeyInput.inputType =
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            card.etKeyInput.setText(masked)
+            card.btnSaveSingle.visibility = View.GONE
+        } else if (!localSaved) {
+            holder.showingMask = false
+            if (!card.etKeyInput.hasFocus()) {
+                card.etKeyInput.setText("")
+            }
+            card.btnSaveSingle.visibility = View.GONE
+        }
+    }
+
+    private fun refreshAllCardStates() {
+        for (holder in cardHolders.values) {
+            applyCardVisualState(holder)
+        }
+        updateHeaderVaultBadge()
+    }
+
+    private fun updateHeaderVaultBadge() {
+        val count = app.keyStore.configuredProviderCount()
+        binding.tvVaultBadge.text = "$count Saved • AES-256"
+    }
+
+    private fun loadAdvancedFields() {
+        binding.etCustomBaseUrl.setText(app.keyStore.getRawKey("CUSTOM_BASE_URL").orEmpty())
+        binding.etCustomApiKey.setText(app.keyStore.getMaskedKey("CUSTOM_API_KEY").orEmpty())
+        binding.etTelegramChatId.setText(app.keyStore.getRawKey("TELEGRAM_CHAT_ID").orEmpty())
+        binding.etBaseUrl.setText(app.keyStore.getBaseUrl())
+        binding.etDefaultVoice.setText(app.keyStore.getDefaultVoice())
     }
 
     private fun fetchCoreKeyStatus() {
         lifecycleScope.launch {
             runCatching { app.api.getKeyStatus() }
                 .onSuccess { status ->
-                    refreshKeyLabels(status)
-                    binding.tvKeysStatus.text =
-                        "Encrypted via Android Keystore (AES256-GCM) • Local core connected"
-                }
-                .onFailure {
-                    binding.tvKeysStatus.text =
-                        "Encrypted via Android Keystore (AES256-GCM) • Local core offline"
+                    coreStatusMap = status
+                    refreshAllCardStates()
                 }
         }
     }
 
-    private fun saveAndSyncKeys() {
+    private fun saveAndVerifyAll() {
+        // Save any unsaved text currently typed in provider cards
+        for (holder in cardHolders.values) {
+            if (!holder.showingMask) {
+                val typed = SmartKeyDetector.cleanPastedKey(holder.card.etKeyInput.text?.toString().orEmpty())
+                if (typed.isNotEmpty() && !typed.contains("••••")) {
+                    app.keyStore.saveApiKey(holder.spec.envKey, typed)
+                    holder.revealed = false
+                }
+            }
+        }
+
+        // Save custom endpoint & core settings
+        val customUrl = binding.etCustomBaseUrl.text?.toString()?.trim().orEmpty()
+        if (customUrl.isNotEmpty()) app.keyStore.saveApiKey("CUSTOM_BASE_URL", customUrl)
+        val customKey = binding.etCustomApiKey.text?.toString()?.trim().orEmpty()
+        if (customKey.isNotEmpty() && !customKey.contains("••••")) {
+            app.keyStore.saveApiKey("CUSTOM_API_KEY", customKey)
+        }
+        val tgChat = binding.etTelegramChatId.text?.toString()?.trim().orEmpty()
+        if (tgChat.isNotEmpty()) app.keyStore.saveApiKey("TELEGRAM_CHAT_ID", tgChat)
+
         app.keyStore.setBaseUrl(binding.etBaseUrl.text?.toString().orEmpty())
         app.keyStore.setDefaultVoice(binding.etDefaultVoice.text?.toString().orEmpty())
 
-        val fields = listOf(
-            "GEMINI_API_KEY" to binding.etGeminiKey,
-            "NVIDIA_API_KEY" to binding.etNvidiaKey,
-            "GROQ_API_KEY" to binding.etGroqKey,
-            "TELEGRAM_BOT_TOKEN" to binding.etTelegramToken,
-            "TELEGRAM_CHAT_ID" to binding.etTelegramChatId,
-        )
-
-        for ((name, editText) in fields) {
-            val entered = editText.text?.toString()?.trim().orEmpty()
-            if (entered.isNotEmpty()) {
-                app.keyStore.saveApiKey(name, entered)
-                editText.text?.clear()
-            }
-        }
+        refreshAllCardStates()
 
         val toSync = app.keyStore.exportNonEmptyKeysForLocalSync()
         binding.btnSaveKeys.isEnabled = false
         lifecycleScope.launch {
             if (toSync.isEmpty()) {
-                Toast.makeText(
-                    this@ApiKeysSettingsActivity,
-                    "Settings saved to Android Keystore",
-                    Toast.LENGTH_SHORT,
-                ).show()
-                fetchCoreKeyStatus()
+                Toast.makeText(this@ApiKeysSettingsActivity, "Settings saved securely", Toast.LENGTH_SHORT).show()
             } else {
                 runCatching { app.api.syncKeysToCore(toSync) }
                     .onSuccess { coreStatus ->
-                        refreshKeyLabels(coreStatus)
+                        coreStatusMap = coreStatus
+                        refreshAllCardStates()
                         Toast.makeText(
                             this@ApiKeysSettingsActivity,
-                            "Keys encrypted & synced cleanly to local core (.env 0600)",
+                            "✓ ${app.keyStore.configuredProviderCount()} keys encrypted & synced to local core!",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
                     .onFailure { err ->
-                        refreshKeyLabels(emptyMap())
                         Toast.makeText(
                             this@ApiKeysSettingsActivity,
-                            "Saved locally in Keystore; core sync pending: ${err.message}",
+                            "Encrypted locally in Vault; core sync pending: ${err.message}",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -191,17 +434,27 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun triggerBrainSync() {
         binding.btnSyncBrain.isEnabled = false
+        binding.tvSyncOutput.visibility = View.VISIBLE
         binding.tvSyncOutput.text = "Syncing pezo_brain.db + state.json…"
         lifecycleScope.launch {
             runCatching { BrainSyncManager(this@ApiKeysSettingsActivity, app.api).snapshotFromCore() }
                 .onSuccess { report ->
+                    binding.tvSyncOutput.setTextColor(0xFF34D399.toInt())
                     binding.tvSyncOutput.text =
-                        "Synced OK • ${report.brainBytes} bytes • sha256=${report.sha256Prefix}…"
+                        "✓ Synced ${report.brainBytes} bytes • sha256=${report.sha256Prefix}…"
                 }
                 .onFailure { err ->
+                    binding.tvSyncOutput.setTextColor(0xFFF87171.toInt())
                     binding.tvSyncOutput.text = "Sync failed: ${err.message}"
                 }
             binding.btnSyncBrain.isEnabled = true
         }
+    }
+
+    private fun readClipboardText(): String? {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        return clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
     }
 }

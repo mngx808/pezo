@@ -4,17 +4,23 @@ import android.content.Context
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
+import android.speech.tts.TextToSpeech
 import java.io.File
+import java.util.Locale
 
 /**
- * Lightweight native Android audio recorder (for `POST /voice/stt`) and player (for `POST /voice/tts`).
- * Zero local ML/model bloat.
+ * Lightweight native Android audio recorder (for `POST /voice/stt`), network audio player
+ * (for Edge Neural / Gemini TTS), and instant offline Android `TextToSpeech` (Arabic + English)
+ * fallback so Read Aloud never fails even offline or without API keys.
  */
 class VoiceController(private val context: Context) {
 
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var player: MediaPlayer? = null
+    private var localTts: TextToSpeech? = null
+    private var localTtsReady: Boolean = false
+    private var pendingLocalSpeech: String? = null
 
     val isRecording: Boolean
         get() = recorder != null
@@ -74,17 +80,60 @@ class VoiceController(private val context: Context) {
         player = mp
     }
 
+    /**
+     * Built-in Android offline TextToSpeech fallback (automatically picks Arabic if the reply
+     * contains Arabic script, otherwise English). Zero extra APK size!
+     */
+    fun speakOfflineFallback(text: String) {
+        stopPlayback()
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+
+        if (localTts == null) {
+            pendingLocalSpeech = clean
+            localTts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    localTtsReady = true
+                    val queued = pendingLocalSpeech
+                    pendingLocalSpeech = null
+                    if (!queued.isNullOrBlank()) {
+                        speakViaLocalTts(queued)
+                    }
+                }
+            }
+        } else if (localTtsReady) {
+            speakViaLocalTts(clean)
+        } else {
+            pendingLocalSpeech = clean
+        }
+    }
+
+    private fun speakViaLocalTts(text: String) {
+        val tts = localTts ?: return
+        val hasArabic = text.any { it in '\u0600'..'\u06FF' }
+        val locale = if (hasArabic) Locale("ar", "EG") else Locale.US
+        val res = tts.setLanguage(locale)
+        if (hasArabic && (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED)) {
+            tts.setLanguage(Locale("ar"))
+        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pezo_local_${System.currentTimeMillis()}")
+    }
+
     fun stopPlayback() {
         player?.runCatching {
             if (isPlaying) stop()
             release()
         }
         player = null
+        localTts?.runCatching { stop() }
     }
 
     fun release() {
         stopRecordingInternal()
         stopPlayback()
+        localTts?.runCatching { shutdown() }
+        localTts = null
+        localTtsReady = false
     }
 
     private fun stopRecordingInternal() {

@@ -179,22 +179,39 @@ class UiVisualQaTest {
         val controller = Robolectric.buildActivity(ApiKeysSettingsActivity::class.java).create().start().visible()
         val activity = controller.get()
 
-        activity.binding.tvGeminiLabel.text = "Google Gemini API • ✓ Synced"
-        activity.binding.tvNvidiaLabel.text = "NVIDIA NIM • ✓ Synced"
-        activity.binding.tvGeminiTestResult.visibility = View.VISIBLE
-        activity.binding.tvGeminiTestResult.setTextColor(0xFF34D399.toInt())
-        activity.binding.tvGeminiTestResult.text = "✓ Gemini connection verified (134ms)"
-        activity.binding.tvNvidiaTestResult.visibility = View.VISIBLE
-        activity.binding.tvNvidiaTestResult.setTextColor(0xFF34D399.toInt())
-        activity.binding.tvNvidiaTestResult.text = "✓ NVIDIA NIM connection verified (162ms)"
+        // Test real AES-256-GCM save + smart auto-detect + masked preview!
+        activity.handleSmartDetect("export OPENROUTER_API_KEY=\"sk-or-v1-demo12345678909k2Q\"")
+        activity.handleSmartDetect("AIzaSyDemoKey12345678904f9A")
+        activity.handleSmartDetect("sk-ant-api03-DemoAnthropic7xP2")
+
+        activity.cardHolders["OPENROUTER_API_KEY"]?.let { h ->
+            h.verifiedOk = true
+            h.card.btnTestProvider.text = "✓ 112ms"
+            h.card.tvTestResult.visibility = View.VISIBLE
+            h.card.tvTestResult.setTextColor(0xFF34D399.toInt())
+            h.card.tvTestResult.text = "✓ Connected (112ms)"
+            activity.applyCardVisualState(h)
+        }
+        activity.cardHolders["GEMINI_API_KEY"]?.let { h ->
+            h.verifiedOk = true
+            h.card.btnTestProvider.text = "✓ 134ms"
+            h.card.tvTestResult.visibility = View.VISIBLE
+            h.card.tvTestResult.setTextColor(0xFF34D399.toInt())
+            h.card.tvTestResult.text = "✓ Connected (134ms)"
+            activity.applyCardVisualState(h)
+        }
 
         val root = simulateInsetsAndLayout(activity)
         val toolbarBounds = viewBoundsInRoot(activity.binding.toolbarKeys, root)
         val saveBounds = viewBoundsInRoot(activity.binding.btnSaveKeys, root)
 
         assertTrue("Keys toolbar overlaps status bar! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
-        assertTrue("Save & Sync Securely trapped behind nav bar! bottom=${saveBounds[3]}", saveBounds[3] <= SCREEN_H - NAV_BAR_H)
-        assertTrue("Save & Sync Securely must be visible and wide!", activity.binding.btnSaveKeys.width >= 450)
+        assertTrue("Save & Verify All trapped behind nav bar! bottom=${saveBounds[3]}", saveBounds[3] <= SCREEN_H - NAV_BAR_H)
+        assertTrue("Save & Verify All must be visible and wide!", activity.binding.btnSaveKeys.width >= 450)
+        assertTrue(
+            "OpenRouter key must show masked preview!",
+            activity.cardHolders["OPENROUTER_API_KEY"]!!.card.etKeyInput.text.toString().contains("••••"),
+        )
 
         renderWithSystemBars(root, "02_keys.png")
     }

@@ -8,9 +8,17 @@ use crate::error::{PezoError, Result};
 
 /// Allowlisted secret & integration keys that may be synced securely from localhost UI / Android Keystore.
 pub const ALLOWED_SECRET_KEYS: &[&str] = &[
+    "OPENROUTER_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "NVIDIA_API_KEY",
     "GROQ_API_KEY",
+    "XAI_API_KEY",
+    "CUSTOM_API_KEY",
+    "CUSTOM_BASE_URL",
+    "GITHUB_TOKEN",
+    "CANVA_ACCESS_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
 ];
@@ -60,7 +68,7 @@ impl SecretVault {
                 KeyStatusEntry {
                     name: name.to_string(),
                     configured: in_proc || in_file,
-                    is_secret: name != "TELEGRAM_CHAT_ID",
+                    is_secret: !matches!(name, "TELEGRAM_CHAT_ID" | "CUSTOM_BASE_URL"),
                 }
             })
             .collect();

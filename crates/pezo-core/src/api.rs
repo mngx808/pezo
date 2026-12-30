@@ -1071,7 +1071,7 @@ async fn test_key_connection(
             ok: false,
             provider: p,
             latency_ms: 0,
-            message: "Unknown provider (expected gemini, nvidia_nim, groq, or telegram)".into(),
+            message: "Unknown provider (expected openrouter, openai, anthropic, gemini, nvidia_nim, groq, xai, custom, or telegram)".into(),
         }
     };
     Json(serde_json::to_value(res).unwrap_or_default())

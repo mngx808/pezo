@@ -99,6 +99,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnModelPicker.setOnClickListener {
             ModelPickerBottomSheet {
                 refreshModelPill()
+                refreshHealthAndActiveMcps()
             }.show(supportFragmentManager, "model_picker")
         }
         binding.btnToolsDrawer.setOnClickListener {
@@ -341,8 +342,8 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { audio ->
                     voiceController.playAudioBytes(audio.bytes, audio.contentType)
                 }
-                .onFailure { err ->
-                    Toast.makeText(this@MainActivity, "TTS error: ${err.message}", Toast.LENGTH_LONG).show()
+                .onFailure {
+                    voiceController.speakOfflineFallback(text)
                 }
         }
     }

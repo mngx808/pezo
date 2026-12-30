@@ -59,8 +59,13 @@ class ModelPickerBinder(
             else -> binding.chipThinkMed.isChecked = true
         }
         when (selectedProvider) {
+            "openrouter" -> binding.chipProvOpenRouter.isChecked = true
+            "openai" -> binding.chipProvOpenAi.isChecked = true
+            "anthropic" -> binding.chipProvAnthropic.isChecked = true
             "nvidia" -> binding.chipProvNvidia.isChecked = true
             "groq" -> binding.chipProvGroq.isChecked = true
+            "xai" -> binding.chipProvXai.isChecked = true
+            "custom" -> binding.chipProvCustom.isChecked = true
             else -> binding.chipProvGemini.isChecked = true
         }
         val matchesPreset = allPresets.any { it.id.equals(selectedModel, ignoreCase = true) }
@@ -80,11 +85,16 @@ class ModelPickerBinder(
         }
         binding.chipGroupProvider.setOnCheckedStateChangeListener { _, checkedIds ->
             selectedProvider = when (checkedIds.firstOrNull()) {
+                R.id.chipProvOpenRouter -> "openrouter"
+                R.id.chipProvOpenAi -> "openai"
+                R.id.chipProvAnthropic -> "anthropic"
                 R.id.chipProvNvidia -> "nvidia"
                 R.id.chipProvGroq -> "groq"
+                R.id.chipProvXai -> "xai"
+                R.id.chipProvCustom -> "custom"
                 else -> "gemini"
             }
-            val providerModels = allPresets.filter { it.provider == selectedProvider }
+            val providerModels = allPresets.filter { normalizeProvider(it.provider) == selectedProvider }
             if (providerModels.none { it.id == selectedModel } && providerModels.isNotEmpty()) {
                 selectedModel = providerModels.first().id
             }
@@ -101,7 +111,7 @@ class ModelPickerBinder(
         val container = binding.llModelPresets
         container.removeAllViews()
         val dp = context.resources.displayMetrics.density
-        val filtered = allPresets.filter { it.provider == selectedProvider }
+        val filtered = allPresets.filter { normalizeProvider(it.provider) == selectedProvider }
 
         for (preset in filtered) {
             val isSelected = preset.id.equals(selectedModel, ignoreCase = true) &&
@@ -177,8 +187,13 @@ class ModelPickerBinder(
 
     companion object {
         fun normalizeProvider(p: String): String = when (p.trim().lowercase()) {
+            "openrouter", "open_router" -> "openrouter"
+            "openai", "open_ai", "gpt" -> "openai"
+            "anthropic", "claude" -> "anthropic"
             "nvidia", "nim", "nvidia_nim" -> "nvidia"
             "groq" -> "groq"
+            "xai", "grok" -> "xai"
+            "custom", "openai_compatible" -> "custom"
             else -> "gemini"
         }
 
@@ -204,10 +219,20 @@ class ModelPickerBinder(
         }
 
         fun defaultPresets(): List<ModelPresetItem> = listOf(
+            ModelPresetItem("anthropic/claude-sonnet-4", "Claude Sonnet 4 (OR)", "openrouter", true, "Flagship"),
+            ModelPresetItem("openai/gpt-4.1", "GPT-4.1 (OR)", "openrouter", false, "OpenAI"),
+            ModelPresetItem("deepseek/deepseek-r1:free", "DeepSeek R1 Free (OR)", "openrouter", true, "Free"),
+            ModelPresetItem("google/gemini-2.5-pro", "Gemini 2.5 Pro (OR)", "openrouter", true, "Google"),
             ModelPresetItem("gemini-2.5-flash", "Gemini 2.5 Flash", "gemini", true, "Fast"),
             ModelPresetItem("gemini-2.5-pro", "Gemini 2.5 Pro", "gemini", true, "Best"),
             ModelPresetItem("gemini-2.0-flash", "Gemini 2.0 Flash", "gemini", false, "Lite"),
-            ModelPresetItem("nvidia/llama-3.3-nemotron-super-49b-v1", "Nemotron Super 49B", "nvidia", true, "NVIDIA"),
+            ModelPresetItem("gpt-4.1", "GPT-4.1", "openai", false, "Flagship"),
+            ModelPresetItem("gpt-4.1-mini", "GPT-4.1 Mini", "openai", false, "Fast"),
+            ModelPresetItem("o4-mini", "OpenAI o4-mini", "openai", true, "Reason"),
+            ModelPresetItem("claude-sonnet-4-20250514", "Claude Sonnet 4", "anthropic", true, "Claude"),
+            ModelPresetItem("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet", "anthropic", true, "Think"),
+            ModelPresetItem("claude-3-5-haiku-20241022", "Claude 3.5 Haiku", "anthropic", false, "Fast"),
+            ModelPresetItem("nvidia/llama-3.3-nemotron-super-49b-v1.5", "Nemotron Super 49B", "nvidia", true, "NVIDIA"),
             ModelPresetItem("moonshotai/kimi-k2-thinking", "Kimi K2 Thinking", "nvidia", true, "Kimi"),
             ModelPresetItem("z-ai/glm4.7", "GLM 4.7", "nvidia", true, "GLM"),
             ModelPresetItem("minimaxai/minimax-m2", "MiniMax M2", "nvidia", true, "MiniMax"),
@@ -217,6 +242,8 @@ class ModelPickerBinder(
             ModelPresetItem("llama-3.3-70b-versatile", "Groq Llama 3.3 70B", "groq", false, "Ultra-Fast"),
             ModelPresetItem("qwen/qwen3-32b", "Groq Qwen 3 32B", "groq", true, "Think"),
             ModelPresetItem("deepseek-r1-distill-llama-70b", "Groq DeepSeek R1 70B", "groq", true, "Reason"),
+            ModelPresetItem("grok-3-mini", "Grok 3 Mini", "xai", true, "xAI"),
+            ModelPresetItem("grok-3", "Grok 3", "xai", false, "xAI"),
         )
     }
 }
