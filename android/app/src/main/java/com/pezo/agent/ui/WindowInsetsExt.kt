@@ -12,7 +12,11 @@ import kotlin.math.max
  * overlaps the status bar / display cutout and no button or chat input is ever trapped
  * behind the Android navigation bar or soft keyboard.
  */
-fun Activity.applySafeSystemBarInsets(topBar: View, bottomBar: View) {
+fun Activity.applySafeSystemBarInsets(
+    topBar: View,
+    bottomBar: View,
+    drawerPanel: View? = null,
+) {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     val baseTopPadding = topBar.paddingTop
     val baseBottomPadding = bottomBar.paddingBottom
@@ -20,6 +24,8 @@ fun Activity.applySafeSystemBarInsets(topBar: View, bottomBar: View) {
     val baseRightTop = topBar.paddingRight
     val baseLeftBottom = bottomBar.paddingLeft
     val baseRightBottom = bottomBar.paddingRight
+    val baseDrawerTop = drawerPanel?.paddingTop ?: 0
+    val baseDrawerBottom = drawerPanel?.paddingBottom ?: 0
 
     val root = window.decorView.findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
@@ -40,6 +46,12 @@ fun Activity.applySafeSystemBarInsets(topBar: View, bottomBar: View) {
             bottomBar.paddingTop,
             baseRightBottom + sysBars.right,
             baseBottomPadding + bottomInset,
+        )
+        drawerPanel?.setPadding(
+            drawerPanel.paddingLeft,
+            baseDrawerTop + sysBars.top,
+            drawerPanel.paddingRight,
+            baseDrawerBottom + sysBars.bottom,
         )
         insets
     }

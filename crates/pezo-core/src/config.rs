@@ -9,9 +9,9 @@ use crate::error::{PezoError, Result};
 /// Hard retry cap enforced across every task step to protect API quotas and battery.
 pub const MAX_STEP_RETRIES: u32 = 3;
 
-/// Default public curated 100-MCP registry hosted in this repository.
+/// Default open-source 1,050+ MCP directory hosted on GitHub Pages for this repository.
 pub const DEFAULT_MCP_REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/mngx808/pezo/main/registry/mcp_catalog.json";
+    "https://mngx808.github.io/pezo/registry/mcp_catalog.json";
 
 /// Provider-specific configuration loaded exclusively from environment variables (`.env`).
 #[derive(Debug, Clone, Serialize, Deserialize)]

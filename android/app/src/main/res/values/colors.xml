@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="pezo_bg">#0B0F1A</color>
-    <color name="pezo_surface">#131B2E</color>
-    <color name="pezo_surface_elevated">#1A243B</color>
-    <color name="pezo_stroke">#263452</color>
-    <color name="pezo_border">#263452</color>
-    <color name="pezo_primary">#2563EB</color>
-    <color name="pezo_primary_soft">#1E3A8A</color>
-    <color name="pezo_accent">#38BDF8</color>
-    <color name="pezo_success">#10B981</color>
-    <color name="pezo_warning">#F59E0B</color>
-    <color name="pezo_danger">#EF4444</color>
+    <!-- Pezo v0.5 Obsidian Luxury Dark Palette -->
+    <color name="pezo_bg">#090A0F</color>
+    <color name="pezo_surface">#12141D</color>
+    <color name="pezo_surface_elevated">#191D2B</color>
+    <color name="pezo_stroke">#23283D</color>
+    <color name="pezo_border">#23283D</color>
+    <color name="pezo_primary">#7C6AFF</color>
+    <color name="pezo_primary_soft">#261F4D</color>
+    <color name="pezo_accent">#2DD4BF</color>
+    <color name="pezo_gold">#F5B841</color>
+    <color name="pezo_success">#2DD4BF</color>
+    <color name="pezo_warning">#F5B841</color>
+    <color name="pezo_danger">#F87171</color>
     <color name="pezo_text_primary">#F8FAFC</color>
-    <color name="pezo_text_secondary">#94A3B8</color>
-    <color name="pezo_text_muted">#64748B</color>
+    <color name="pezo_text_secondary">#9CA3B8</color>
+    <color name="pezo_text_muted">#666E85</color>
 </resources>

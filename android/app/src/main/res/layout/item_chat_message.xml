@@ -7,42 +7,51 @@
     android:layout_marginBottom="10dp"
     android:orientation="vertical">
 
-    <!-- User Bubble Container (Right / End Aligned) -->
+    <!-- User Bubble Container (End Aligned) -->
     <LinearLayout
         android:id="@+id/userBubble"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="end"
-        android:layout_marginStart="56dp"
+        android:layout_marginStart="48dp"
         android:background="@drawable/bg_bubble_user"
         android:orientation="vertical"
         android:paddingHorizontal="14dp"
         android:paddingVertical="10dp"
         android:visibility="gone">
 
+        <!-- Optional Attached Files / Images Pills -->
+        <LinearLayout
+            android:id="@+id/llUserAttachments"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:orientation="horizontal"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/tvUserMessage"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:lineSpacingExtra="2dp"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/pezo_text_primary"
             android:textDirection="anyRtl"
             android:textSize="15sp" />
     </LinearLayout>
 
-    <!-- Agent Bubble Container (Left / Start Aligned) -->
+    <!-- Agent Bubble Container (Start Aligned) -->
     <LinearLayout
         android:id="@+id/agentBubble"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="start"
-        android:layout_marginEnd="28dp"
+        android:layout_marginEnd="20dp"
         android:background="@drawable/bg_bubble_agent"
         android:orientation="vertical"
         android:padding="14dp"
         android:visibility="gone">
 
-        <!-- Header: Pezo badge + Model tag -->
+        <!-- Header: Dynamic Pezo Mascot Avatar + Label + Model tag -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -50,19 +59,20 @@
             android:orientation="horizontal">
 
             <ImageView
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:id="@+id/ivAgentAvatar"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:contentDescription="Pezo"
-                android:src="@drawable/ic_sparkle" />
+                android:src="@drawable/ic_pezo_chat" />
 
             <TextView
                 android:id="@+id/tvAgentLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="7dp"
                 android:text="Pezo"
                 android:textColor="@color/pezo_accent"
-                android:textSize="12sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -100,7 +110,8 @@
                     android:layout_width="15dp"
                     android:layout_height="15dp"
                     android:contentDescription="Thinking"
-                    android:src="@drawable/ic_brain" />
+                    android:src="@drawable/ic_brain"
+                    app:tint="@color/pezo_gold" />
 
                 <TextView
                     android:id="@+id/tvThinkingHeader"
@@ -109,7 +120,7 @@
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="Thinking… (tap to expand)"
-                    android:textColor="#C084FC"
+                    android:textColor="@color/pezo_gold"
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
@@ -131,6 +142,22 @@
                 android:textSize="12sp"
                 android:visibility="gone" />
         </LinearLayout>
+
+        <!-- Agent Tool Execution Badges (Read PDF ✓, Vision ✓, Web Fetch ✓, Auto-Learned ✓) -->
+        <HorizontalScrollView
+            android:id="@+id/scrollToolBadges"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/llToolBadges"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
         <!-- Main Agent Reply Text -->
         <TextView

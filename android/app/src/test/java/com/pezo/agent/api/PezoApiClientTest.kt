@@ -64,15 +64,39 @@ class PezoApiClientTest {
                     val out = s.getOutputStream()
                     when {
                         path.startsWith("/health") -> {
-                            val body = """{"status":"ok","version":"0.4.0","brain":{"nodes":4,"synapses":2,"checkpoints":5,"pending_approvals":0},"mcp":{"total_catalog":100,"active_sandboxes":1},"voice":{"default_tts_voice":"ar-EG-SalmaNeural"}}""".toByteArray()
+                            val body = """{"status":"ok","version":"0.5.0","brain":{"nodes":8,"synapses":6,"checkpoints":5,"pending_approvals":0},"mcp":{"total_catalog":1050,"active_sandboxes":1},"voice":{"default_tts_voice":"ar-EG-SalmaNeural"}}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/chat") -> {
-                            val body = """{"reply":"أهلاً! تم تشغيل Pezo v0.4 بنجاح.","thinking":"Checking memory nodes and active Canva MCP tools.","provider":"nvidia","model":"moonshotai/kimi-k2-thinking","fallback_used":false,"recalled_memories":2,"active_mcp_tools":1}""".toByteArray()
+                            val body = """{"session_id":"sess-1","reply":"أهلاً! تم تحليل ملف PDF بنجاح في Pezo v0.5.","thinking":"Inspecting attached PDF and self-learned rules.","provider":"openrouter","model":"anthropic/claude-sonnet-4","fallback_used":false,"recalled_memories":3,"active_mcp_tools":2,"tools_used":["Read PDF","Auto-Learned"],"learned_rule":"Reply concisely in Egyptian Arabic"}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/models/pulse") -> {
+                            val body = """{"live_providers":2,"total_models":2,"scan_ms":145,"recommended_provider":"gemini","recommended_model":"gemini-2.5-flash","models":[{"id":"gemini-2.5-flash","label":"Gemini 2.5 Flash","provider":"gemini","provider_label":"Gemini","latency_ms":112,"live":true,"supports_vision":true,"supports_pdf":true,"thinking_levels":["off","low","medium","high"],"badge":"Fast + Vision"},{"id":"moonshotai/kimi-k2-thinking","label":"Kimi K2 Thinking","provider":"nvidia","provider_label":"NVIDIA NIM","latency_ms":188,"live":true,"supports_vision":false,"supports_pdf":false,"thinking_levels":["low","medium","high"],"badge":"Reasoning"}]}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/models") -> {
                             val body = """{"presets":[{"id":"gemini-2.5-flash","label":"Gemini 2.5 Flash","provider":"gemini","supports_thinking":true,"badge":"Fast"},{"id":"moonshotai/kimi-k2-thinking","label":"Kimi K2 Thinking","provider":"nvidia","supports_thinking":true,"badge":"Kimi"}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/sessions/sess-1/messages") -> {
+                            val body = """{"messages":[{"id":"m1","session_id":"sess-1","role":"user","content":"مرحبا","thinking":null,"model_meta":null,"attachments":["report.pdf"],"tools_used":[],"created_at":"2026-12-30T20:00:00Z"}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/sessions") -> {
+                            val body = """{"sessions":[{"id":"sess-1","title":"تحليل ملف PDF","mode":"study","pinned":true,"archived":false,"updated_at":"2026-12-30T20:00:00Z"}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/memory/graph") -> {
+                            val body = """{"nodes":[{"id":"n1","kind":"preference","title":"Egyptian Arabic","content":"User prefers concise Egyptian Arabic replies.","tags":["lang"],"importance":2.0,"access_count":4,"updated_at":"2026-12-30T20:00:00Z"}],"synapses":[{"id":"s1","source_id":"n1","target_id":"n2","relation":"reinforces","weight":0.95}],"stats":{"nodes":8,"synapses":6}}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/learning/rules") -> {
+                            val body = """{"rules":[{"id":"r1","title":"Egyptian Arabic","rule_text":"Always answer concisely in Egyptian Arabic","source":"auto","confidence":0.94,"enabled":true}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/skills") -> {
+                            val body = """{"skills":[{"id":"sk1","name":"PDF & Document Analyst","description":"Extract structured insights from PDFs","instructions":"Summarize clearly","category":"documents","enabled":true,"builtin":true}]}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/config/keys/test") -> {
@@ -80,7 +104,7 @@ class PezoApiClientTest {
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/mcp/catalog") -> {
-                            val body = """{"total_catalog":100,"enabled_count":1,"matched":1,"categories":["design","developer"],"items":[{"id":"canva","title":"Canva","description":"Create designs via Canva MCP.","transport":"streamable_http","category":"design","icon":"design","accent_color":"#00C4CC","auth_badge":"OAuth","enabled":true,"pinned":true,"source":"curated"}]}""".toByteArray()
+                            val body = """{"total_catalog":1050,"enabled_count":1,"matched":1,"categories":["design","developer"],"items":[{"id":"canva","title":"Canva","description":"Create designs via Canva MCP.","transport":"streamable_http","category":"design","icon":"design","accent_color":"#00C4CC","auth_badge":"OAuth","logo_url":"https://www.google.com/s2/favicons?domain=canva.com&sz=128","enabled":true,"pinned":true,"source":"curated"}]}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
                         path.startsWith("/mcp/canva/toggle") -> {
@@ -161,29 +185,53 @@ class PezoApiClientTest {
     }
 
     @Test
-    fun parsesV04ChatModelsKeyTestCuratedMcpVoiceAndSyncCleanly() = runBlocking {
+    fun parsesV05ChatPulseSessionsBrainSkillsMcpVoiceAndKeysCleanly() = runBlocking {
         val h = client.getHealth()
         assertTrue(h.ok)
-        assertEquals("0.4.0", h.version)
-        assertEquals(100, h.totalMcpCatalog)
+        assertEquals("0.5.0", h.version)
+        assertEquals(1050, h.totalMcpCatalog)
 
-        val models = client.listModels()
-        assertEquals(2, models.size)
-        assertEquals("moonshotai/kimi-k2-thinking", models[1].id)
+        val pulse = client.pulseModels()
+        assertEquals(2, pulse.liveProviders)
+        assertEquals("gemini-2.5-flash", pulse.recommendedModel)
+        assertEquals(4, pulse.models[0].thinkingLevels.size)
+        assertEquals(3, pulse.models[1].thinkingLevels.size)
 
-        val chat = client.chat("اختبار", "nvidia", "moonshotai/kimi-k2-thinking", "high")
-        assertTrue(chat.reply.contains("Pezo v0.4"))
-        assertTrue(chat.thinking!!.contains("Canva"))
-        assertEquals("nvidia", chat.provider)
+        val chat = client.chat(
+            message = "اختبار",
+            provider = "openrouter",
+            model = "anthropic/claude-sonnet-4",
+            thinking = "high",
+            mode = "study",
+            attachments = listOf(ChatAttachmentPayload("document", "report.pdf", "application/pdf", "Hello PDF")),
+        )
+        assertEquals("sess-1", chat.sessionId)
+        assertTrue(chat.reply.contains("Pezo v0.5"))
+        assertEquals(listOf("Read PDF", "Auto-Learned"), chat.toolsUsed)
+        assertTrue(chat.learnedRule!!.contains("Arabic"))
 
-        val testRes = client.testKeyConnection("nvidia", "nvapi-dummy-test")
-        assertTrue(testRes.ok)
-        assertEquals(118L, testRes.latencyMs)
+        val sessions = client.listSessions()
+        assertEquals(1, sessions.size)
+        assertEquals("study", sessions[0].mode)
+        val msgs = client.getSessionMessages("sess-1")
+        assertEquals(1, msgs.size)
+        assertEquals(listOf("report.pdf"), msgs[0].attachments)
+
+        val graph = client.getMemoryGraph()
+        assertEquals(8, graph.totalNodes)
+        assertEquals(0.95, graph.synapses[0].weight, 0.001)
+
+        val rules = client.listLearningRules()
+        assertEquals(1, rules.size)
+        assertTrue(rules[0].enabled)
+
+        val skills = client.listSkills()
+        assertEquals(1, skills.size)
+        assertTrue(skills[0].builtin)
 
         val catalog = client.searchMcpCatalog(category = "design", pinnedOrEnabledOnly = true)
-        assertEquals(100, catalog.totalCatalog)
-        assertEquals("#00C4CC", catalog.items[0].accentColor)
-        assertEquals("OAuth", catalog.items[0].authBadge)
+        assertEquals(1050, catalog.totalCatalog)
+        assertTrue(catalog.items[0].logoUrl!!.contains("canva.com"))
 
         val toggled = client.toggleMcp("canva", true)
         assertTrue(toggled.enabled)

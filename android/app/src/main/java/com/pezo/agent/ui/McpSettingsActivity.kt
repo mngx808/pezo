@@ -1,6 +1,8 @@
 package com.pezo.agent.ui
 
+import android.content.Intent
 import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -16,8 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Curated 100-MCP Store screen with category filter chips, distinct colored icons,
- * compatibility & auth badges, public GitHub registry sync, and per-MCP sandbox toggles.
+ * Open-Source 1,050+ MCP Store screen with authentic company brand logos, category filter chips,
+ * compatibility & auth badges, public GitHub Pages directory sync, and per-MCP sandbox toggles.
  */
 class McpSettingsActivity : AppCompatActivity() {
 
@@ -53,6 +55,20 @@ class McpSettingsActivity : AppCompatActivity() {
 
         binding.toolbarMcp.setNavigationOnClickListener { finish() }
 
+        binding.bannerGithubDirectory.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(NeuralBrainActivity.PUBLIC_MCP_DIRECTORY_URL)),
+                )
+            }.onFailure {
+                Toast.makeText(
+                    this,
+                    NeuralBrainActivity.PUBLIC_MCP_DIRECTORY_URL,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+
         adapter = McpCatalogAdapter { item, enabled, done ->
             lifecycleScope.launch {
                 runCatching { app.api.toggleMcp(item.id, enabled) }
@@ -83,13 +99,14 @@ class McpSettingsActivity : AppCompatActivity() {
 
         binding.btnSyncCatalog.setOnClickListener {
             binding.btnSyncCatalog.isEnabled = false
-            binding.tvCatalogSummary.text = "Updating catalog from GitHub registry…"
+            binding.tvCatalogSummary.text = "Updating 1,050+ MCPs from open-source GitHub registry…"
             lifecycleScope.launch {
-                runCatching { app.api.syncMcpCatalog(200) }
+                val url = app.keyStore.getMcpRegistryUrl()
+                runCatching { app.api.syncMcpCatalog(limit = 1200, registryUrl = url) }
                     .onSuccess { total ->
                         Toast.makeText(
                             this@McpSettingsActivity,
-                            "Updated $total curated MCP integrations!",
+                            "Synced $total open-source MCP integrations!",
                             Toast.LENGTH_SHORT,
                         ).show()
                         loadCatalog()
@@ -131,10 +148,10 @@ class McpSettingsActivity : AppCompatActivity() {
                         intArrayOf(android.R.attr.state_checked),
                         intArrayOf(),
                     ),
-                    intArrayOf(0xFF2563EB.toInt(), 0xFF131B2E.toInt()),
+                    intArrayOf(0xFF7C6AFF.toInt(), 0xFF12141D.toInt()),
                 )
-                setTextColor(0xFFF1F5F9.toInt())
-                chipStrokeColor = ColorStateList.valueOf(0xFF26334F.toInt())
+                setTextColor(0xFFF8FAFC.toInt())
+                chipStrokeColor = ColorStateList.valueOf(0xFF23283D.toInt())
                 chipStrokeWidth = resources.displayMetrics.density * 1f
             }
             group.addView(chip)
@@ -163,12 +180,12 @@ class McpSettingsActivity : AppCompatActivity() {
                     query = q,
                     category = selectedCategory,
                     enabledOnly = enabledOnly,
-                    limit = 100,
+                    limit = 150,
                 )
             }
                 .onSuccess { page ->
                     binding.tvCatalogSummary.text =
-                        "${page.totalCatalog} curated MCPs • Showing ${page.matched} • ${page.enabledCount} enabled"
+                        "${page.totalCatalog} open-source MCPs • Showing ${page.matched} • ${page.enabledCount} enabled"
                     adapter.submitList(page.items)
                 }
                 .onFailure { err ->

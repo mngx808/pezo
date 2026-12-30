@@ -197,6 +197,25 @@ class SecureKeyStore(private val context: Context) {
         writeSecureString(KEY_THINKING, effort.trim().ifEmpty { DEFAULT_THINKING })
     }
 
+    fun getSelectedMode(): String =
+        readSecureString("PEZO_SELECTED_MODE")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: "chat"
+
+    fun setSelectedMode(mode: String) {
+        writeSecureString("PEZO_SELECTED_MODE", mode.trim().ifEmpty { "chat" })
+    }
+
+    fun getMcpRegistryUrl(): String =
+        readSecureString("PEZO_MCP_REGISTRY_URL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: "https://mngx808.github.io/pezo/registry/mcp_catalog.json"
+
+    fun setMcpRegistryUrl(url: String) {
+        writeSecureString(
+            "PEZO_MCP_REGISTRY_URL",
+            url.trim().ifEmpty { "https://mngx808.github.io/pezo/registry/mcp_catalog.json" },
+        )
+    }
+
     fun saveApiKey(name: String, value: String) {
         require(name in API_KEY_NAMES) { "Unsupported key name: $name" }
         val trimmed = value.trim()

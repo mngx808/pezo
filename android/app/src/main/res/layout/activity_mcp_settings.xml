@@ -41,7 +41,7 @@
         </com.google.android.material.appbar.MaterialToolbar>
     </LinearLayout>
 
-    <!-- Search Bar + Summary -->
+    <!-- Open-Source GitHub 1,050+ MCP Directory Banner + Search Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -49,6 +49,50 @@
         android:paddingHorizontal="14dp"
         android:paddingTop="12dp"
         android:paddingBottom="6dp">
+
+        <LinearLayout
+            android:id="@+id/bannerGithubDirectory"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp">
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginEnd="10dp"
+                android:contentDescription="Open-Source Directory"
+                android:src="@drawable/ic_cat_web"
+                app:tint="@color/pezo_accent" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Open-Source 1,050+ MCP Directory"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="mngx808.github.io/pezo • Authentic Brand Logos ↗"
+                    android:textColor="@color/pezo_accent"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -71,7 +115,7 @@
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:background="@android:color/transparent"
-                android:hint="Search 100 curated MCPs (Canva, GitHub, YouTube…)"
+                android:hint="Search 1,050+ MCPs (Canva, GitHub, Notion, Drive…)"
                 android:inputType="text"
                 android:singleLine="true"
                 android:textColor="@color/pezo_text_primary"
@@ -84,7 +128,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="100 curated MCP integrations"
+            android:text="1,050+ open-source MCP integrations with logos"
             android:textColor="@color/pezo_text_secondary"
             android:textSize="12sp" />
     </LinearLayout>

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pezo Open MCP Directory — 1,050+ MCP Servers with Official Logos</title>
+  <style>
+    :root {
+      --bg: #090a0f;
+      --surface: #12141d;
+      --elevated: #191d2b;
+      --border: #23283d;
+      --violet: #7c6aff;
+      --teal: #2dd4bf;
+      --gold: #f5b841;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(180deg, #121525 0%, var(--bg) 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 28px 20px 24px;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .hero-top {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand-logo {
+      width: 48px; height: 48px; border-radius: 14px;
+      background: #141827; border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; color: var(--teal); font-size: 20px;
+    }
+    h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 9px 14px; border-radius: 11px; font-size: 13px; font-weight: 600;
+      text-decoration: none; cursor: pointer; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text);
+    }
+    .btn-primary { background: var(--violet); border-color: var(--violet); color: #fff; }
+    .controls {
+      margin-top: 20px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .search-box {
+      width: 100%; padding: 13px 16px; border-radius: 14px;
+      border: 1px solid var(--border); background: var(--surface);
+      color: var(--text); font-size: 15px; outline: none;
+    }
+    .search-box:focus { border-color: var(--violet); }
+    .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      padding: 6px 13px; border-radius: 99px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      cursor: pointer; text-transform: capitalize;
+    }
+    .chip.active { background: var(--violet); border-color: var(--violet); color: #fff; }
+    .stats {
+      margin-top: 10px; font-size: 13px; color: var(--teal);
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    }
+    main { padding: 22px 20px 60px; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 16px; display: flex; gap: 14px; align-items: flex-start;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .card:hover { border-color: var(--violet); transform: translateY(-2px); }
+    .logo-box {
+      width: 46px; height: 46px; flex-shrink: 0; border-radius: 13px;
+      background: #1a2033; border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .logo-box img { width: 32px; height: 32px; object-fit: contain; border-radius: 6px; }
+    .card-body { flex: 1; min-width: 0; }
+    .card-title { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-desc { margin: 5px 0 10px; font-size: 12.5px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .badge {
+      font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 99px;
+      background: var(--elevated); border: 1px solid var(--border);
+    }
+    .badge-http { color: var(--teal); }
+    .badge-stdio { color: #c4b5fd; }
+    .badge-auth { color: var(--gold); }
+    .copy-btn {
+      margin-left: auto; background: transparent; border: 1px solid var(--border);
+      color: var(--muted); border-radius: 8px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--teal); color: var(--teal); }
+    .pager { text-align: center; margin-top: 26px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="hero-top">
+        <div class="brand">
+          <div class="brand-logo">P</div>
+          <div>
+            <h1>Pezo Open-Source MCP Directory</h1>
+            <p class="subtitle">1,050+ Model Context Protocol servers with authentic brand logos — open JSON registry for Pezo &amp; any AI agent.</p>
+          </div>
+        </div>
+        <div class="actions">
+          <a class="btn" href="./registry/mcp_catalog.json" target="_blank">Raw JSON API</a>
+          <a class="btn btn-primary" href="https://github.com/mngx808/pezo/edit/main/registry/mcp_catalog.json" target="_blank">+ Add MCP (GitHub PR)</a>
+        </div>
+      </div>
+
+      <div class="controls">
+        <input id="search" class="search-box" type="search" placeholder="Search 1,050+ MCPs (Canva, GitHub, Google Drive, YouTube, Notion, Figma...)" />
+        <div id="chips" class="chips"></div>
+        <div class="stats">
+          <span id="statusText">Loading open-source MCP registry…</span>
+          <span>Sync URL: <code>https://mngx808.github.io/pezo/registry/mcp_catalog.json</code></span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap">
+      <div id="grid" class="grid"></div>
+      <div class="pager">
+        <button id="loadMore" class="btn" style="display:none;">Load more MCPs</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const state = { all: [], filtered: [], category: "all", query: "", shown: 60 };
+    const grid = document.getElementById("grid");
+    const chips = document.getElementById("chips");
+    const statusText = document.getElementById("statusText");
+    const loadMoreBtn = document.getElementById("loadMore");
+    const searchInput = document.getElementById("search");
+
+    function renderChips(cats) {
+      chips.innerHTML = "";
+      ["all", ...cats].forEach(c => {
+        const el = document.createElement("button");
+        el.className = "chip" + (state.category === c ? " active" : "");
+        el.textContent = c;
+        el.onclick = () => { state.category = c; state.shown = 60; applyFilter(); renderChips(cats); };
+        chips.appendChild(el);
+      });
+    }
+
+    function applyFilter() {
+      const q = state.query.trim().toLowerCase();
+      state.filtered = state.all.filter(s => {
+        if (state.category !== "all" && s.category !== state.category) return false;
+        if (!q) return true;
+        return (s.title + " " + s.id + " " + s.description + " " + s.category).toLowerCase().includes(q);
+      });
+      statusText.textContent = `Showing ${Math.min(state.shown, state.filtered.length)} of ${state.filtered.length} matched (${state.all.length} total open-source MCPs)`;
+      renderGrid();
+    }
+
+    function renderGrid() {
+      grid.innerHTML = "";
+      const slice = state.filtered.slice(0, state.shown);
+      const frag = document.createDocumentFragment();
+      for (const s of slice) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const isHttp = s.transport === "streamable_http" || s.transport === "http";
+        card.innerHTML = `
+          <div class="logo-box" style="border-color:${s.accent_color || '#23283d'}44">
+            <img src="${s.logo_url || ''}" alt="${s.title}" loading="lazy" onerror="this.style.display='none'" />
+          </div>
+          <div class="card-body">
+            <h3 class="card-title"><span>${s.title}</span></h3>
+            <p class="card-desc">${s.description || ''}</p>
+            <div class="badges">
+              <span class="badge ${isHttp ? 'badge-http' : 'badge-stdio'}">${isHttp ? 'Remote HTTP' : 'Local Sandbox'}</span>
+              <span class="badge badge-auth">${s.auth_badge || 'No Auth'}</span>
+              <button class="copy-btn">Copy JSON</button>
+            </div>
+          </div>
+        `;
+        card.querySelector(".copy-btn").onclick = (e) => {
+          navigator.clipboard?.writeText(JSON.stringify(s, null, 2));
+          e.target.textContent = "Copied ✓";
+          setTimeout(() => e.target.textContent = "Copy JSON", 1400);
+        };
+        frag.appendChild(card);
+      }
+      grid.appendChild(frag);
+      loadMoreBtn.style.display = state.shown < state.filtered.length ? "inline-flex" : "none";
+    }
+
+    loadMoreBtn.onclick = () => { state.shown += 60; applyFilter(); };
+    searchInput.addEventListener("input", e => { state.query = e.target.value; state.shown = 60; applyFilter(); });
+
+    fetch("./registry/mcp_catalog.json")
+      .then(r => r.json())
+      .then(data => {
+        state.all = data.servers || [];
+        const cats = [...new Set(state.all.map(s => s.category).filter(Boolean))].sort();
+        renderChips(cats);
+        applyFilter();
+      })
+      .catch(err => { statusText.textContent = "Failed to load catalog: " + err; });
+  </script>
+</body>
+</html>

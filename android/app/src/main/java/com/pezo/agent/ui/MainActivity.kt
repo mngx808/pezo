@@ -4,24 +4,41 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.chip.Chip
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
+import com.pezo.agent.api.ChatAttachmentPayload
+import com.pezo.agent.api.ChatSessionItem
 import com.pezo.agent.api.McpServerItem
+import com.pezo.agent.api.PulseModelItem
+import com.pezo.agent.api.PulseScanReport
 import com.pezo.agent.databinding.ActivityMainBinding
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.voice.VoiceController
 import com.pezo.agent.worker.PezoCheckpointWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
@@ -31,6 +48,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voiceController: VoiceController
 
     private val app get() = application as PezoApp
+
+    private var currentMode: PezoMode = PezoMode.CHAT
+    private var currentSessionId: String? = null
+    private var archiveExpanded: Boolean = false
+    private var sessionSearchJob: Job? = null
+
+    private var lastPulseReport: PulseScanReport? = null
+    private val stagedAttachments = ArrayList<ChatAttachmentPayload>()
 
     private val micPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -48,18 +73,41 @@ class MainActivity : AppCompatActivity() {
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
+    private val pickImageLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) stageUriAttachment(uri, "image")
+        }
+
+    private val pickDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) stageUriAttachment(uri, "document")
+        }
+
+    private val pickFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) stageUriAttachment(uri, "file")
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // CRITICAL: prevent status bar & navigation bar / IME overlap across Android 8–15
-        applySafeSystemBarInsets(binding.topBarContainer, binding.composerContainer)
+        // CRITICAL: prevent status bar & navigation bar / IME overlap on main screen AND drawer
+        applySafeSystemBarInsets(
+            binding.topBarContainer,
+            binding.composerContainer,
+            binding.drawerPanel,
+        )
 
         voiceController = VoiceController(this)
+        currentMode = PezoMode.fromId(app.keyStore.getSelectedMode())
+
         setupChatList()
         setupClickListeners()
-        refreshModelPill()
+        applyModeUi(currentMode)
+        renderDrawerModePills()
+        refreshBottomModelPills()
         requestNotificationPermissionIfNeeded()
 
         // Background survival (Foreground Service + 15-min WorkManager checkpoint sync)
@@ -69,15 +117,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         appendAgentMessage(
-            text = "أهلاً! أنا Pezo v0.4.\nاختر الموديل ومستوى التفكير من الأعلى، أضف مفاتيح API من أيقونة المفتاح، أو افتح أدوات MCP من زر الأدوات أسفل الشاشة.",
-            modelMeta = "Pezo Core • Ready",
+            text = "أهلاً! أنا Pezo v0.5.\nاضغط على الموديل أسفل الشاشة لتشغيل النبضة الحية (Live Pulse) ومعرفة الموديلات ومستويات التفكير المفتوحة في مفاتيحك، أو أرفق صور وملفات PDF من زر (+).",
+            modelMeta = "Pezo Core v0.5 • Ready",
+            mode = currentMode,
         )
     }
 
     override fun onResume() {
         super.onResume()
-        refreshModelPill()
+        refreshBottomModelPills()
         refreshHealthAndActiveMcps()
+        refreshDrawerSessions()
     }
 
     override fun onDestroy() {
@@ -96,28 +146,78 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupClickListeners() {
-        binding.btnModelPicker.setOnClickListener {
-            ModelPickerBottomSheet {
-                refreshModelPill()
-                refreshHealthAndActiveMcps()
-            }.show(supportFragmentManager, "model_picker")
+        // Top Bar
+        binding.btnOpenDrawer.setOnClickListener {
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+            refreshDrawerSessions()
         }
-        binding.btnToolsDrawer.setOnClickListener {
-            McpDrawerBottomSheet {
-                refreshHealthAndActiveMcps()
-            }.show(supportFragmentManager, "mcp_drawer")
+        binding.btnTopModeCycle.setOnClickListener {
+            val modes = PezoMode.entries
+            val next = modes[(modes.indexOf(currentMode) + 1) % modes.size]
+            selectMode(next)
+            Toast.makeText(this, "Pezo Mode: ${next.label} (${next.arLabel})", Toast.LENGTH_SHORT).show()
         }
-        binding.btnMcpSettings.setOnClickListener {
-            startActivity(Intent(this, McpSettingsActivity::class.java))
+        binding.btnOpenBrain.setOnClickListener {
+            startActivity(
+                Intent(this, NeuralBrainActivity::class.java)
+                    .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_GRAPH),
+            )
         }
         binding.btnApiKeys.setOnClickListener {
             startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
         }
+
+        // Bottom Composer Tier 1 Pills (Claude Code / Gemini style)
+        binding.btnBottomModelPill.setOnClickListener { toggleRisingModelPopover() }
+        binding.btnBottomDifficultyPill.setOnClickListener { toggleRisingModelPopover() }
+        binding.btnCloseRisingPopover.setOnClickListener {
+            binding.risingModelPopover.visibility = View.GONE
+        }
+        binding.btnRefreshPulse.setOnClickListener { runModelPulse(force = true) }
+
+        binding.btnToolsDrawer.setOnClickListener {
+            hideOverlays()
+            McpDrawerBottomSheet {
+                refreshHealthAndActiveMcps()
+            }.show(supportFragmentManager, "mcp_drawer")
+        }
+
+        // Multimodal Attach Tray
+        binding.btnAttachToggle.setOnClickListener {
+            binding.risingModelPopover.visibility = View.GONE
+            binding.attachTray.visibility =
+                if (binding.attachTray.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        binding.btnAttachImage.setOnClickListener {
+            binding.attachTray.visibility = View.GONE
+            pickImageLauncher.launch(arrayOf("image/*"))
+        }
+        binding.btnAttachPdf.setOnClickListener {
+            binding.attachTray.visibility = View.GONE
+            pickDocumentLauncher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ),
+            )
+        }
+        binding.btnAttachFile.setOnClickListener {
+            binding.attachTray.visibility = View.GONE
+            pickFileLauncher.launch(arrayOf("*/*"))
+        }
+        binding.btnAttachUrl.setOnClickListener {
+            binding.attachTray.visibility = View.GONE
+            showAttachUrlDialog()
+        }
+
+        // Composer Send & Mic
         binding.btnSend.setOnClickListener {
             val prompt = binding.etPrompt.text.toString().trim()
-            if (prompt.isNotEmpty()) {
+            if (prompt.isNotEmpty() || stagedAttachments.isNotEmpty()) {
+                val finalPrompt = prompt.ifEmpty { "حلل المرفقات دي واديني ملخص واضح." }
                 binding.etPrompt.text.clear()
-                sendPrompt(prompt)
+                hideOverlays()
+                sendPrompt(finalPrompt)
             }
         }
         binding.btnMic.setOnClickListener {
@@ -131,14 +231,656 @@ class MainActivity : AppCompatActivity() {
                 toggleVoiceRecording()
             }
         }
+
+        // Navigation Drawer Controls
+        binding.btnNewChat.setOnClickListener {
+            startNewChatSession()
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+        }
+        binding.btnToggleArchive.setOnClickListener {
+            archiveExpanded = !archiveExpanded
+            binding.llArchivedSessions.visibility = if (archiveExpanded) View.VISIBLE else View.GONE
+        }
+        binding.etSearchChats.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                sessionSearchJob?.cancel()
+                sessionSearchJob = lifecycleScope.launch {
+                    delay(180)
+                    refreshDrawerSessions(s?.toString().orEmpty())
+                }
+            }
+        })
+
+        // Drawer Bottom Hub Navigation
+        binding.navBrain.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(
+                Intent(this, NeuralBrainActivity::class.java)
+                    .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_GRAPH),
+            )
+        }
+        binding.navSkills.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(
+                Intent(this, NeuralBrainActivity::class.java)
+                    .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SKILLS),
+            )
+        }
+        binding.navMcpStore.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, McpSettingsActivity::class.java))
+        }
+        binding.navApiKeys.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
+        }
     }
 
-    internal fun refreshModelPill() {
+    private fun hideOverlays() {
+        binding.risingModelPopover.visibility = View.GONE
+        binding.attachTray.visibility = View.GONE
+    }
+
+    // =========================================================================
+    // Pezo Dynamic Mascot & Modes
+    // =========================================================================
+
+    private fun selectMode(mode: PezoMode) {
+        currentMode = mode
+        app.keyStore.setSelectedMode(mode.id)
+        applyModeUi(mode)
+        renderDrawerModePills()
+        currentSessionId?.let { sid ->
+            lifecycleScope.launch {
+                runCatching { app.api.updateSession(sid, mode = mode.id) }
+            }
+        }
+    }
+
+    private fun applyModeUi(mode: PezoMode) {
+        binding.ivTopPezoAvatar.setImageResource(mode.avatarRes)
+        binding.ivDrawerPezoAvatar.setImageResource(mode.avatarRes)
+        binding.tvActiveModeBadge.text = mode.label
+        binding.tvDrawerModeDesc.text = "Mode: ${mode.label} • ${mode.arLabel}"
+    }
+
+    private fun renderDrawerModePills() {
+        val container = binding.llDrawerModePills
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+
+        for (mode in PezoMode.entries) {
+            val active = mode == currentMode
+            val accent = McpIconResolver.parseAccentColor(mode.accentHex)
+            val pill = TextView(this).apply {
+                text = "${mode.label} · ${mode.arLabel}"
+                textSize = 11.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFF9CA3B8.toInt())
+                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 16f * dp
+                    setColor(if (active) (accent and 0x00FFFFFF) or 0x33000000 else 0xFF151824.toInt())
+                    setStroke((1.2f * dp).toInt(), if (active) accent else 0xFF23283D.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = (6 * dp).toInt() }
+                setOnClickListener { selectMode(mode) }
+            }
+            container.addView(pill)
+        }
+    }
+
+    // =========================================================================
+    // Rising Model Pulse & Dynamic Reasoning Difficulty Popover
+    // =========================================================================
+
+    private fun toggleRisingModelPopover() {
+        binding.attachTray.visibility = View.GONE
+        if (binding.risingModelPopover.visibility == View.VISIBLE) {
+            binding.risingModelPopover.visibility = View.GONE
+            return
+        }
+        binding.risingModelPopover.visibility = View.VISIBLE
+        val cached = lastPulseReport
+        if (cached != null) {
+            renderRisingPopover(cached)
+        } else {
+            renderRisingPopover(fallbackPulseReport())
+            runModelPulse(force = false)
+        }
+    }
+
+    private fun runModelPulse(force: Boolean) {
+        if (!force && lastPulseReport != null) return
+        binding.tvPulseHeader.text = "● PULSING CONFIGURED KEYS…"
+        lifecycleScope.launch {
+            runCatching { app.api.pulseModels() }
+                .onSuccess { report ->
+                    lastPulseReport = report
+                    if (report.models.isNotEmpty()) {
+                        renderRisingPopover(report)
+                    } else {
+                        renderRisingPopover(fallbackPulseReport())
+                        binding.tvPulseHeader.text = "● NO KEYS CONFIGURED YET — SHOWING PRESETS"
+                    }
+                }
+                .onFailure {
+                    renderRisingPopover(fallbackPulseReport())
+                    binding.tvPulseHeader.text = "● LOCAL PRESETS (ADD KEY IN 🔑 FOR LIVE PULSE)"
+                }
+        }
+    }
+
+    internal fun renderRisingPopover(report: PulseScanReport) {
+        val selectedModelId = app.keyStore.getSelectedModel()
+        val selectedProvider = app.keyStore.getSelectedProvider()
+        val models = report.models.ifEmpty { fallbackPulseReport().models }
+
+        // Header status
+        binding.tvPulseHeader.text = if (report.liveProviders > 0) {
+            "● LIVE PULSE • ${report.totalModels} MODELS IN ${report.liveProviders} KEY(S) (${report.scanMs}ms)"
+        } else {
+            "● PULSE MODELS (TAP ↻ AFTER ADDING API KEY)"
+        }
+
+        // Determine unlocked difficulty levels for the currently active model
+        val currentEntry = models.firstOrNull { it.id.equals(selectedModelId, ignoreCase = true) }
+            ?: models.firstOrNull { it.provider.equals(selectedProvider, ignoreCase = true) }
+            ?: models.first()
+
+        renderDynamicDifficultyStrip(currentEntry)
+
+        // Render live models list + Auto Smart Pick row
+        val container = binding.llPulseModels
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+
+        // Auto Smart Pick banner row
+        val autoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(0x227C6AFF)
+                setStroke((1 * dp).toInt(), 0xFF7C6AFF.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = (8 * dp).toInt() }
+            setOnClickListener {
+                val recProv = report.recommendedProvider ?: models.first().provider
+                val recModel = report.recommendedModel ?: models.first().id
+                val entry = models.firstOrNull { it.id == recModel } ?: models.first()
+                applyPulseSelection(entry.provider, entry.id, entry.thinkingLevels)
+                Toast.makeText(
+                    this@MainActivity,
+                    "✦ Auto Picked: ${entry.label} (${entry.providerLabel})",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                binding.risingModelPopover.visibility = View.GONE
+            }
+        }
+        val autoText = TextView(this).apply {
+            text = "✦ Auto Smart Pick (Fastest Live Model & Optimal Thinking)"
+            setTextColor(0xFFF8FAFC.toInt())
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        autoRow.addView(autoText)
+        container.addView(autoRow)
+
+        for (item in models.take(18)) {
+            val isSelected = item.id.equals(selectedModelId, ignoreCase = true)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(if (isSelected) 0xFF1F2438.toInt() else 0xFF131622.toInt())
+                    setStroke(
+                        (if (isSelected) 1.5f else 1f).let { (it * dp).toInt() },
+                        if (isSelected) 0xFF2DD4BF.toInt() else 0xFF23283D.toInt(),
+                    )
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = (6 * dp).toInt() }
+                setOnClickListener {
+                    applyPulseSelection(item.provider, item.id, item.thinkingLevels)
+                    renderRisingPopover(report)
+                }
+            }
+
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val titleTv = TextView(this).apply {
+                text = (if (isSelected) "● " else "") + item.label
+                setTextColor(if (isSelected) 0xFF2DD4BF.toInt() else 0xFFF8FAFC.toInt())
+                textSize = 13f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val caps = buildList {
+                add(item.providerLabel)
+                if (item.supportsVision) add("Vision")
+                if (item.supportsPdf) add("PDF")
+                if (item.thinkingLevels.size > 1) add("Think")
+            }.joinToString(" • ")
+            val subTv = TextView(this).apply {
+                text = caps
+                setTextColor(0xFF9CA3B8.toInt())
+                textSize = 11f
+            }
+            leftCol.addView(titleTv)
+            leftCol.addView(subTv)
+
+            val rightBadge = TextView(this).apply {
+                text = if (item.live && item.latencyMs > 0) "${item.latencyMs}ms" else item.badge.ifBlank { "Ready" }
+                setTextColor(if (item.live) 0xFF2DD4BF.toInt() else 0xFFF5B841.toInt())
+                textSize = 10.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setBackgroundResource(if (item.live) R.drawable.bg_pill_teal else R.drawable.bg_pill_gold)
+                setPadding((8 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
+            }
+
+            row.addView(leftCol)
+            row.addView(rightBadge)
+            container.addView(row)
+        }
+    }
+
+    private fun renderDynamicDifficultyStrip(model: PulseModelItem) {
+        val strip = binding.llDifficultyTiers
+        strip.removeAllViews()
+        val dp = resources.displayMetrics.density
+
+        val levels = model.thinkingLevels.ifEmpty { listOf("off") }
+        var activeLevel = app.keyStore.getThinkingEffort().lowercase()
+        if (activeLevel !in levels) {
+            activeLevel = if ("medium" in levels) "medium" else levels.last()
+            app.keyStore.setThinkingEffort(activeLevel)
+            refreshBottomModelPills()
+        }
+
+        binding.tvDifficultyNote.text = if (levels.size <= 1) {
+            "${model.label}: Instant response mode (no extra reasoning tier)"
+        } else {
+            "${model.label}: ${levels.size} reasoning tiers unlocked inside your ${model.providerLabel} key"
+        }
+
+        for (lvl in levels) {
+            val isSelected = lvl.equals(activeLevel, ignoreCase = true)
+            val label = when (lvl.lowercase()) {
+                "off" -> if (levels.size == 1) "Instant" else "Off"
+                "low" -> "Low"
+                "medium" -> "Med"
+                "high" -> "High"
+                else -> lvl.replaceFirstChar { it.uppercase() }
+            }
+            val pill = TextView(this).apply {
+                text = if (isSelected) "✦ $label" else label
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(if (isSelected) 0xFF090A0F.toInt() else 0xFFF5B841.toInt())
+                setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 10f * dp
+                    setColor(if (isSelected) 0xFFF5B841.toInt() else 0x1CF5B841)
+                    setStroke((1 * dp).toInt(), 0x88F5B841.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (6 * dp).toInt()
+                }
+                setOnClickListener {
+                    app.keyStore.setThinkingEffort(lvl)
+                    refreshBottomModelPills()
+                    renderDynamicDifficultyStrip(model)
+                }
+            }
+            strip.addView(pill)
+        }
+    }
+
+    private fun applyPulseSelection(provider: String, modelId: String, unlockedLevels: List<String>) {
+        app.keyStore.setSelectedProvider(provider)
+        app.keyStore.setSelectedModel(modelId)
+        val curThink = app.keyStore.getThinkingEffort()
+        if (unlockedLevels.isNotEmpty() && curThink !in unlockedLevels) {
+            app.keyStore.setThinkingEffort(
+                if ("medium" in unlockedLevels) "medium" else unlockedLevels.last(),
+            )
+        }
+        refreshBottomModelPills()
+    }
+
+    internal fun refreshBottomModelPills() {
         val model = app.keyStore.getSelectedModel()
         val thinking = app.keyStore.getThinkingEffort()
-        binding.tvSelectedModel.text = ModelPickerBinder.displayModelName(model)
-        binding.tvThinkingBadge.text = ModelPickerBinder.displayThinkingLabel(thinking)
+        binding.btnBottomModelPill.text = "● ${ModelPickerBinder.displayModelName(model)} ▾"
+        val diffLabel = when (thinking.lowercase()) {
+            "off" -> "Instant"
+            "low" -> "Low"
+            "high" -> "High"
+            else -> "Med"
+        }
+        binding.btnBottomDifficultyPill.text = "✦ $diffLabel"
     }
+
+    private fun fallbackPulseReport(): PulseScanReport {
+        val list = listOf(
+            PulseModelItem(
+                id = "gemini-2.5-flash",
+                label = "Gemini 2.5 Flash",
+                provider = "gemini",
+                providerLabel = "Gemini",
+                latencyMs = 0,
+                live = false,
+                supportsVision = true,
+                supportsPdf = true,
+                thinkingLevels = listOf("off", "low", "medium", "high"),
+                badge = "Fast + Vision",
+            ),
+            PulseModelItem(
+                id = "anthropic/claude-sonnet-4",
+                label = "Claude Sonnet 4",
+                provider = "openrouter",
+                providerLabel = "OpenRouter",
+                latencyMs = 0,
+                live = false,
+                supportsVision = true,
+                supportsPdf = true,
+                thinkingLevels = listOf("off", "low", "medium", "high"),
+                badge = "Coding",
+            ),
+            PulseModelItem(
+                id = "moonshotai/kimi-k2-thinking",
+                label = "Kimi K2 Thinking",
+                provider = "nvidia",
+                providerLabel = "NVIDIA NIM",
+                latencyMs = 0,
+                live = false,
+                supportsVision = false,
+                supportsPdf = false,
+                thinkingLevels = listOf("low", "medium", "high"),
+                badge = "Deep Reason",
+            ),
+            PulseModelItem(
+                id = "llama-3.3-70b-versatile",
+                label = "Llama 3.3 70B",
+                provider = "groq",
+                providerLabel = "Groq",
+                latencyMs = 0,
+                live = false,
+                supportsVision = false,
+                supportsPdf = false,
+                thinkingLevels = listOf("off"),
+                badge = "Ultra Fast",
+            ),
+        )
+        return PulseScanReport(
+            liveProviders = 0,
+            totalModels = list.size,
+            scanMs = 0,
+            recommendedProvider = "gemini",
+            recommendedModel = "gemini-2.5-flash",
+            models = list,
+        )
+    }
+
+    // =========================================================================
+    // Multimodal Attachments (Images / PDF / DOCX / Code / Web URL)
+    // =========================================================================
+
+    private fun stageUriAttachment(uri: android.net.Uri, kind: String) {
+        lifecycleScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                runCatching { AttachmentHelper.fromUri(this@MainActivity, uri, kind) }.getOrNull()
+            }
+            if (payload != null) {
+                stagedAttachments.add(payload)
+                renderStagedAttachments()
+            } else {
+                Toast.makeText(this@MainActivity, "Could not read selected file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showAttachUrlDialog() {
+        val et = EditText(this).apply {
+            hint = "https://example.com/article"
+            setPadding(44, 24, 44, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Attach Web URL (Obscura Reader)")
+            .setView(et)
+            .setPositiveButton("Attach") { _, _ ->
+                val url = et.text.toString().trim()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val host = runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
+                    stagedAttachments.add(
+                        ChatAttachmentPayload(
+                            kind = "url",
+                            name = host,
+                            mimeType = "text/html",
+                            url = url,
+                        ),
+                    )
+                    renderStagedAttachments()
+                } else {
+                    Toast.makeText(this, "Enter a valid http/https URL", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    internal fun renderStagedAttachments() {
+        val container = binding.llStagedAttachments
+        container.removeAllViews()
+        if (stagedAttachments.isEmpty()) {
+            binding.attachmentPreviewScroll.visibility = View.GONE
+            return
+        }
+        binding.attachmentPreviewScroll.visibility = View.VISIBLE
+        val dp = resources.displayMetrics.density
+        for ((index, att) in stagedAttachments.withIndex()) {
+            val icon = when (att.kind) {
+                "image" -> "🖼"
+                "document" -> "📄"
+                "url" -> "🌐"
+                else -> "💻"
+            }
+            val chip = TextView(this).apply {
+                text = "$icon ${att.name}  ✕"
+                setTextColor(0xFF2DD4BF.toInt())
+                textSize = 11.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setBackgroundResource(R.drawable.bg_pill_teal)
+                setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = (6 * dp).toInt() }
+                setOnClickListener {
+                    if (index < stagedAttachments.size) {
+                        stagedAttachments.removeAt(index)
+                        renderStagedAttachments()
+                    }
+                }
+            }
+            container.addView(chip)
+        }
+    }
+
+    // =========================================================================
+    // Chat History & Archive Drawer
+    // =========================================================================
+
+    private fun startNewChatSession() {
+        currentSessionId = null
+        stagedAttachments.clear()
+        renderStagedAttachments()
+        adapter.replaceAll(
+            listOf(
+                ChatMessageItem(
+                    id = UUID.randomUUID().toString(),
+                    sender = "Pezo",
+                    text = "محادثة جديدة جاهزة بوضع ${currentMode.label} (${currentMode.arLabel}). اسألني أي حاجة أو أرفق ملفاتك!",
+                    isAgent = true,
+                    modelMeta = "Pezo Core v0.5 • New Chat",
+                    mode = currentMode,
+                ),
+            ),
+        )
+    }
+
+    private fun refreshDrawerSessions(query: String = "") {
+        lifecycleScope.launch {
+            val recent = runCatching { app.api.listSessions(archived = false, query = query) }
+                .getOrDefault(emptyList())
+            val archived = runCatching { app.api.listSessions(archived = true, query = query) }
+                .getOrDefault(emptyList())
+            renderDrawerSessions(recent, archived)
+        }
+    }
+
+    internal fun renderDrawerSessions(
+        recent: List<ChatSessionItem>,
+        archived: List<ChatSessionItem>,
+    ) {
+        val dp = resources.displayMetrics.density
+
+        binding.llRecentSessions.removeAllViews()
+        if (recent.isEmpty()) {
+            binding.llRecentSessions.addView(
+                TextView(this).apply {
+                    text = "No conversations yet"
+                    setTextColor(0xFF666E85.toInt())
+                    textSize = 12f
+                    setPadding((4 * dp).toInt(), (6 * dp).toInt(), 0, (6 * dp).toInt())
+                },
+            )
+        } else {
+            for (s in recent) {
+                binding.llRecentSessions.addView(buildSessionRow(s, isArchived = false))
+            }
+        }
+
+        binding.tvArchiveHeader.text = "ARCHIVED CHATS (${archived.size})"
+        binding.llArchivedSessions.removeAllViews()
+        for (s in archived) {
+            binding.llArchivedSessions.addView(buildSessionRow(s, isArchived = true))
+        }
+    }
+
+    private fun buildSessionRow(session: ChatSessionItem, isArchived: Boolean): View {
+        val dp = resources.displayMetrics.density
+        val isCurrent = session.id == currentSessionId
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * dp
+                setColor(if (isCurrent) 0xFF1D2235.toInt() else 0xFF12141D.toInt())
+                setStroke((1 * dp).toInt(), if (isCurrent) 0xFF7C6AFF.toInt() else 0xFF1C2030.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = (6 * dp).toInt() }
+            setOnClickListener {
+                openSession(session)
+                binding.drawerLayout.closeDrawer(GravityCompat.START)
+            }
+        }
+
+        val titleTv = TextView(this).apply {
+            val prefix = if (session.pinned) "📌 " else ""
+            text = "$prefix${session.title}"
+            setTextColor(if (isCurrent) 0xFFF8FAFC.toInt() else 0xFFD0D6E8.toInt())
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val archiveBtn = TextView(this).apply {
+            text = if (isArchived) "↩" else "📦"
+            textSize = 13f
+            setPadding((6 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), (2 * dp).toInt())
+            setOnClickListener {
+                lifecycleScope.launch {
+                    runCatching { app.api.updateSession(session.id, archived = !isArchived) }
+                        .onSuccess { refreshDrawerSessions(binding.etSearchChats.text.toString()) }
+                }
+            }
+        }
+
+        val deleteBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(0xFFF87171.toInt())
+            textSize = 12f
+            setPadding((6 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
+            setOnClickListener {
+                lifecycleScope.launch {
+                    runCatching { app.api.deleteSession(session.id) }
+                        .onSuccess {
+                            if (currentSessionId == session.id) startNewChatSession()
+                            refreshDrawerSessions(binding.etSearchChats.text.toString())
+                        }
+                }
+            }
+        }
+
+        row.addView(titleTv)
+        row.addView(archiveBtn)
+        row.addView(deleteBtn)
+        return row
+    }
+
+    private fun openSession(session: ChatSessionItem) {
+        currentSessionId = session.id
+        selectMode(PezoMode.fromId(session.mode))
+        lifecycleScope.launch {
+            runCatching { app.api.getSessionMessages(session.id) }
+                .onSuccess { msgs ->
+                    val mapped = msgs.map { m ->
+                        ChatMessageItem(
+                            id = m.id,
+                            sender = if (m.role == "user") "You" else "Pezo",
+                            text = m.content,
+                            isAgent = m.role != "user",
+                            thinking = m.thinking,
+                            modelMeta = m.modelMeta,
+                            attachments = m.attachments,
+                            toolsUsed = m.toolsUsed,
+                            mode = currentMode,
+                        )
+                    }
+                    adapter.replaceAll(mapped)
+                    if (mapped.isNotEmpty()) {
+                        binding.rvChat.scrollToPosition(mapped.lastIndex)
+                    }
+                }
+        }
+    }
+
+    // =========================================================================
+    // Health, Active MCPs, Chat Execution, Voice & Safety Gate
+    // =========================================================================
 
     private fun refreshHealthAndActiveMcps() {
         lifecycleScope.launch {
@@ -146,14 +888,13 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { h ->
                     val provider = app.keyStore.getSelectedProvider().uppercase()
                     binding.tvStatus.text =
-                        "v${h.version} • $provider • Brain: ${h.nodes} nodes • ${h.activeSandboxes} active MCPs"
+                        "● Live v${h.version} • $provider • ${h.nodes} nodes • ${h.activeSandboxes} MCPs"
                 }
                 .onFailure {
                     binding.tvStatus.text =
-                        "Core starting on ${app.keyStore.getBaseUrl()}…"
+                        "● Core starting on ${app.keyStore.getBaseUrl()}…"
                 }
 
-            // Only show the user's enabled/pinned MCPs as quick chips in the chat bar
             runCatching { app.api.searchMcpCatalog(pinnedOrEnabledOnly = true, limit = 12) }
                 .onSuccess { page -> renderActiveMcpChips(page.items) }
                 .onFailure { binding.activeMcpStripScroll.visibility = View.GONE }
@@ -174,9 +915,9 @@ class MainActivity : AppCompatActivity() {
                 isCheckable = true
                 isChecked = srv.enabled
                 chipBackgroundColor = ColorStateList.valueOf(
-                    if (srv.enabled) 0xFF1E3A5F.toInt() else 0xFF1E293B.toInt(),
+                    if (srv.enabled) 0xFF221C44.toInt() else 0xFF151824.toInt(),
                 )
-                setTextColor(0xFFF1F5F9.toInt())
+                setTextColor(0xFFF8FAFC.toInt())
                 chipStrokeColor = ColorStateList.valueOf(McpIconResolver.parseAccentColor(srv.accentColor))
                 chipStrokeWidth = resources.displayMetrics.density * 1f
                 setOnCheckedChangeListener { btn, checked ->
@@ -209,8 +950,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendPrompt(prompt: String) {
-        appendUserMessage(prompt)
+        val attachmentsToSend = ArrayList(stagedAttachments)
+        val attachmentNames = attachmentsToSend.map { it.name }
+        stagedAttachments.clear()
+        renderStagedAttachments()
+
+        appendUserMessage(prompt, attachmentNames)
         binding.btnSend.isEnabled = false
+
+        // Animate Pezo into Thinking expression while awaiting reply!
+        binding.ivTopPezoAvatar.setImageResource(PezoMode.THINKING.avatarRes)
+        binding.tvActiveModeBadge.text = "Thinking…"
+
         val provider = app.keyStore.getSelectedProvider()
         val model = app.keyStore.getSelectedModel()
         val thinking = app.keyStore.getThinkingEffort()
@@ -230,13 +981,27 @@ class MainActivity : AppCompatActivity() {
                             text = reply,
                             modelMeta = "Autonomous Task • ${res.status}",
                             pendingApprovalId = res.pendingApprovalId,
+                            mode = currentMode,
                         )
                         refreshHealthAndActiveMcps()
                     }
                     .onFailure { err -> appendReadableError(err) }
             } else {
-                runCatching { app.api.chat(prompt, provider, model, thinking) }
+                runCatching {
+                    app.api.chat(
+                        message = prompt,
+                        provider = provider,
+                        model = model,
+                        thinking = thinking,
+                        sessionId = currentSessionId,
+                        mode = currentMode.id,
+                        attachments = attachmentsToSend,
+                    )
+                }
                     .onSuccess { res ->
+                        if (res.sessionId.isNotBlank()) {
+                            currentSessionId = res.sessionId
+                        }
                         val meta = buildString {
                             append(res.provider.uppercase())
                             append(" • ")
@@ -248,11 +1013,22 @@ class MainActivity : AppCompatActivity() {
                             text = res.reply,
                             thinking = res.thinking,
                             modelMeta = meta,
+                            toolsUsed = res.toolsUsed,
+                            mode = currentMode,
                         )
+                        if (!res.learnedRule.isNullOrBlank()) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "✦ Auto-learned: ${res.learnedRule}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                         refreshHealthAndActiveMcps()
+                        refreshDrawerSessions()
                     }
                     .onFailure { err -> appendReadableError(err) }
             }
+            applyModeUi(currentMode)
             binding.btnSend.isEnabled = true
         }
     }
@@ -265,13 +1041,14 @@ class MainActivity : AppCompatActivity() {
             raw.contains("401") ||
             raw.contains("403")
         ) {
-            "\n\nاضغط على أيقونة المفتاح (🔑) أعلى اليمين لإضافة مفتاح Gemini أو NVIDIA NIM أو Groq واضغط Test Connection للتحقق."
+            "\n\nاضغط على أيقونة المفتاح (🔑) أعلى اليمين لإضافة مفتاح OpenRouter أو Gemini أو Anthropic أو OpenAI واضغط Test Connection للتحقق."
         } else {
             ""
         }
         appendAgentMessage(
             text = "⚠️ تعذر إتمام الطلب:\n$raw$hint",
             modelMeta = "Connection / Auth Error",
+            mode = currentMode,
         )
     }
 
@@ -284,11 +1061,12 @@ class MainActivity : AppCompatActivity() {
                             text = "Approved & resumed: ${resumed.summary}",
                             modelMeta = "Safety Gate",
                             pendingApprovalId = resumed.pendingApprovalId,
+                            mode = currentMode,
                         )
                     } else if (approve) {
-                        appendAgentMessage("Approved action ($approvalId).", modelMeta = "Safety Gate")
+                        appendAgentMessage("Approved action ($approvalId).", modelMeta = "Safety Gate", mode = currentMode)
                     } else {
-                        appendAgentMessage("Rejected action ($approvalId).", modelMeta = "Safety Gate")
+                        appendAgentMessage("Rejected action ($approvalId).", modelMeta = "Safety Gate", mode = currentMode)
                     }
                     refreshHealthAndActiveMcps()
                 }
@@ -348,8 +1126,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun appendUserMessage(text: String) {
-        adapter.append(ChatMessageItem(UUID.randomUUID().toString(), "You", text, isAgent = false))
+    private fun appendUserMessage(text: String, attachments: List<String> = emptyList()) {
+        adapter.append(
+            ChatMessageItem(
+                id = UUID.randomUUID().toString(),
+                sender = "You",
+                text = text,
+                isAgent = false,
+                attachments = attachments,
+            ),
+        )
         binding.rvChat.scrollToPosition(adapter.itemCount - 1)
     }
 
@@ -358,6 +1144,8 @@ class MainActivity : AppCompatActivity() {
         thinking: String? = null,
         modelMeta: String? = null,
         pendingApprovalId: String? = null,
+        toolsUsed: List<String> = emptyList(),
+        mode: PezoMode = currentMode,
     ) {
         adapter.append(
             ChatMessageItem(
@@ -368,6 +1156,8 @@ class MainActivity : AppCompatActivity() {
                 thinking = thinking,
                 modelMeta = modelMeta,
                 pendingApprovalId = pendingApprovalId,
+                toolsUsed = toolsUsed,
+                mode = mode,
             ),
         )
         binding.rvChat.scrollToPosition(adapter.itemCount - 1)

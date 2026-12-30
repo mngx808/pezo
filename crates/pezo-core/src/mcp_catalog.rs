@@ -69,6 +69,7 @@ pub struct McpCatalogEntry {
     pub icon: String,
     pub accent_color: String,
     pub auth_badge: String,
+    pub logo_url: Option<String>,
     pub version: Option<String>,
     pub website_url: Option<String>,
     pub repo_url: Option<String>,
@@ -163,6 +164,7 @@ impl McpCatalog {
                 icon TEXT NOT NULL DEFAULT 'code',
                 accent_color TEXT NOT NULL DEFAULT '#3B82F6',
                 auth_badge TEXT NOT NULL DEFAULT 'No Auth',
+                logo_url TEXT,
                 version TEXT,
                 website_url TEXT,
                 repo_url TEXT,
@@ -179,12 +181,13 @@ impl McpCatalog {
             ",
         )?;
 
-        // Idempotent schema migrations for databases upgraded from v0.2/v0.3.
+        // Idempotent schema migrations for databases upgraded from v0.2/v0.3/v0.4.
         for alter in [
             "ALTER TABLE mcp_catalog ADD COLUMN icon TEXT NOT NULL DEFAULT 'code'",
             "ALTER TABLE mcp_catalog ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#3B82F6'",
             "ALTER TABLE mcp_catalog ADD COLUMN auth_badge TEXT NOT NULL DEFAULT 'No Auth'",
             "ALTER TABLE mcp_catalog ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE mcp_catalog ADD COLUMN logo_url TEXT",
         ] {
             let _ = conn.execute(alter, []);
         }
@@ -368,8 +371,8 @@ impl McpCatalog {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, 0, '{}', ?17, ?18)
+                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, logo_url, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, 0, '{}', ?18, ?19)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
@@ -383,6 +386,7 @@ impl McpCatalog {
                     icon = excluded.icon,
                     accent_color = excluded.accent_color,
                     auth_badge = excluded.auth_badge,
+                    logo_url = COALESCE(excluded.logo_url, mcp_catalog.logo_url),
                     version = excluded.version,
                     website_url = COALESCE(excluded.website_url, mcp_catalog.website_url),
                     repo_url = COALESCE(excluded.repo_url, mcp_catalog.repo_url),
@@ -407,6 +411,7 @@ impl McpCatalog {
                     item.icon,
                     item.accent_color,
                     item.auth_badge,
+                    item.logo_url,
                     item.version,
                     item.website_url,
                     item.repo_url,
@@ -541,7 +546,7 @@ impl McpCatalog {
         let list_sql = format!(
             "SELECT id, title, description, source, transport, command, args_json, remote_url,
                     required_env_json, category, icon, accent_color, auth_badge, version,
-                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at
+                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at, logo_url
              FROM mcp_catalog
              {where_sql}
              ORDER BY enabled DESC, pinned DESC, CASE source WHEN 'curated' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, title ASC
@@ -577,7 +582,7 @@ impl McpCatalog {
         let mut stmt = conn.prepare(
             "SELECT id, title, description, source, transport, command, args_json, remote_url,
                     required_env_json, category, icon, accent_color, auth_badge, version,
-                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at
+                    website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at, logo_url
              FROM mcp_catalog WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], row_to_launch_spec).optional()?)
@@ -733,6 +738,8 @@ struct CuratedServerItem {
     accent_color: String,
     #[serde(default = "default_auth")]
     auth_badge: String,
+    #[serde(default)]
+    logo_url: Option<String>,
     #[serde(default = "default_true")]
     allow_network: bool,
     #[serde(default)]
@@ -842,6 +849,7 @@ struct RegistryNormalized {
     icon: String,
     accent_color: String,
     auth_badge: String,
+    logo_url: Option<String>,
     allow_network: bool,
     version: Option<String>,
     website_url: Option<String>,
@@ -863,6 +871,7 @@ impl RegistryNormalized {
             icon: c.icon,
             accent_color: c.accent_color,
             auth_badge: c.auth_badge,
+            logo_url: c.logo_url,
             allow_network: c.allow_network,
             version: c.version,
             website_url: None,
@@ -947,6 +956,7 @@ fn normalize_official_item(env: OfficialEntryEnvelope) -> Option<RegistryNormali
         icon,
         accent_color,
         auth_badge,
+        logo_url: None,
         allow_network: true,
         version: s.version,
         website_url: s.website_url,
@@ -1006,6 +1016,7 @@ fn row_to_launch_spec(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpLaunchSpec
         icon: row.get(10)?,
         accent_color: row.get(11)?,
         auth_badge: row.get(12)?,
+        logo_url: row.get(21)?,
         version: row.get(13)?,
         website_url: row.get(14)?,
         repo_url: row.get(15)?,
@@ -1046,7 +1057,7 @@ mod tests {
             "/mcp_catalog.json",
             get(|| async {
                 Json(json!({
-                    "schema_version": 2,
+                    "schema_version": 3,
                     "servers": [
                         {
                             "id": "pezo-cloud-test",
@@ -1058,6 +1069,7 @@ mod tests {
                             "icon": "code",
                             "accent_color": "#10B981",
                             "auth_badge": "OAuth",
+                            "logo_url": "https://www.google.com/s2/favicons?domain=github.com&sz=128",
                             "allow_network": true
                         }
                     ]
@@ -1073,12 +1085,13 @@ mod tests {
 
         let catalog =
             McpCatalog::open_in_memory(format!("http://{addr}/mcp_catalog.json")).unwrap();
-        assert_eq!(catalog.total_count().unwrap(), 100);
-        assert!(catalog.get("canva").unwrap().is_some());
+        assert!(catalog.total_count().unwrap() >= 1000);
+        let canva = catalog.get("canva").unwrap().unwrap();
+        assert!(canva.logo_url.as_deref().unwrap_or("").contains("canva.com"));
         assert!(catalog.get("youtube").unwrap().is_some());
         assert!(catalog.get("obsidian").unwrap().is_some());
 
-        let report = catalog.sync_from_registry(200).await.unwrap();
+        let report = catalog.sync_from_registry(1200).await.unwrap();
         assert_eq!(report.pages_fetched, 1);
         assert_eq!(report.servers_upserted, 1);
 
@@ -1091,5 +1104,6 @@ mod tests {
             .unwrap();
         assert_eq!(found.matched, 1);
         assert_eq!(found.items[0].accent_color, "#10B981");
+        assert!(found.items[0].logo_url.is_some());
     }
 }

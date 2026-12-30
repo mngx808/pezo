@@ -19,8 +19,9 @@ data class McpServerItem(
     val transport: String,
     val category: String,
     val icon: String = "code",
-    val accentColor: String = "#3B82F6",
+    val accentColor: String = "#7C6AFF",
     val authBadge: String = "No Auth",
+    val logoUrl: String? = null,
     val enabled: Boolean = false,
     val pinned: Boolean = false,
     val source: String = "curated",
@@ -49,7 +50,39 @@ data class ModelPresetItem(
     val badge: String,
 )
 
+data class PulseModelItem(
+    val id: String,
+    val label: String,
+    val provider: String,
+    val providerLabel: String,
+    val latencyMs: Long,
+    val live: Boolean,
+    val supportsVision: Boolean,
+    val supportsPdf: Boolean,
+    val thinkingLevels: List<String>,
+    val badge: String,
+)
+
+data class PulseScanReport(
+    val liveProviders: Int,
+    val totalModels: Int,
+    val scanMs: Long,
+    val recommendedProvider: String?,
+    val recommendedModel: String?,
+    val models: List<PulseModelItem>,
+)
+
+data class ChatAttachmentPayload(
+    val kind: String, // "image" | "document" | "file" | "url"
+    val name: String,
+    val mimeType: String = "",
+    val textContent: String? = null,
+    val base64Data: String? = null,
+    val url: String? = null,
+)
+
 data class ChatResponse(
+    val sessionId: String,
     val reply: String,
     val thinking: String?,
     val provider: String,
@@ -57,6 +90,74 @@ data class ChatResponse(
     val fallbackUsed: Boolean,
     val recalledMemories: Int,
     val activeMcpTools: Int,
+    val toolsUsed: List<String> = emptyList(),
+    val learnedRule: String? = null,
+)
+
+data class ChatSessionItem(
+    val id: String,
+    val title: String,
+    val mode: String,
+    val pinned: Boolean,
+    val archived: Boolean,
+    val updatedAt: String,
+)
+
+data class StoredChatMessageItem(
+    val id: String,
+    val sessionId: String,
+    val role: String,
+    val content: String,
+    val thinking: String?,
+    val modelMeta: String?,
+    val attachments: List<String>,
+    val toolsUsed: List<String>,
+    val createdAt: String,
+)
+
+data class MemoryNodeItem(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val content: String,
+    val tags: List<String>,
+    val importance: Double,
+    val accessCount: Int,
+    val updatedAt: String,
+)
+
+data class SynapseItem(
+    val id: String,
+    val sourceId: String,
+    val targetId: String,
+    val relation: String,
+    val weight: Double,
+)
+
+data class NeuralGraphSnapshot(
+    val nodes: List<MemoryNodeItem>,
+    val synapses: List<SynapseItem>,
+    val totalNodes: Int,
+    val totalSynapses: Int,
+)
+
+data class SelfLearningRuleItem(
+    val id: String,
+    val title: String,
+    val ruleText: String,
+    val source: String,
+    val confidence: Double,
+    val enabled: Boolean,
+)
+
+data class SkillItem(
+    val id: String,
+    val name: String,
+    val description: String,
+    val instructions: String,
+    val category: String,
+    val enabled: Boolean,
+    val builtin: Boolean,
 )
 
 data class ProviderTestResponse(

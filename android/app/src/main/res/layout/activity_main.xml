@@ -1,230 +1,841 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/rootChat"
+    android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/pezo_bg"
-    android:orientation="vertical">
+    android:background="@color/pezo_bg">
 
-    <!-- Top AppBar (Status bar inset applied dynamically to this container) -->
+    <!-- MAIN CHAT CONTENT -->
     <LinearLayout
-        android:id="@+id/topBarContainer"
+        android:id="@+id/rootChat"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/pezo_surface"
-        android:elevation="4dp"
-        android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:layout_height="match_parent"
+        android:background="@color/pezo_bg"
+        android:orientation="vertical">
 
+        <!-- Minimal Luxury Obsidian Top Bar (Status bar inset applied dynamically) -->
+        <LinearLayout
+            android:id="@+id/topBarContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/pezo_surface"
+            android:elevation="4dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="10dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <!-- Navigation Drawer Button -->
+                <ImageButton
+                    android:id="@+id/btnOpenDrawer"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_icon_circle_muted"
+                    android:contentDescription="Menu &amp; History"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_menu"
+                    app:tint="@color/pezo_text_primary" />
+
+                <!-- Center Pezo Dynamic Mascot + Live Pulse Status -->
+                <LinearLayout
+                    android:id="@+id/btnTopModeCycle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <ImageView
+                        android:id="@+id/ivTopPezoAvatar"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="8dp"
+                        android:contentDescription="Pezo Mascot"
+                        android:src="@drawable/ic_pezo_chat" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tvTopTitle"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Pezo"
+                                android:textColor="@color/pezo_text_primary"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvActiveModeBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_pill_teal"
+                                android:paddingHorizontal="7dp"
+                                android:paddingVertical="1dp"
+                                android:text="Chat"
+                                android:textColor="@color/pezo_accent"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="● Local core starting…"
+                            android:textColor="@color/pezo_text_secondary"
+                            android:textSize="10.5sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Quick Neural Brain Button -->
+                <ImageButton
+                    android:id="@+id/btnOpenBrain"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_icon_circle_muted"
+                    android:contentDescription="Neural Brain &amp; Skills"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_brain"
+                    app:tint="@color/pezo_primary" />
+
+                <!-- Quick API Keys Button -->
+                <ImageButton
+                    android:id="@+id/btnApiKeys"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_icon_circle_muted"
+                    android:contentDescription="API Keys"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_key"
+                    app:tint="@color/pezo_gold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Active / Pinned MCP Quick Strip (Hidden unless user has enabled/pinned MCPs) -->
+        <HorizontalScrollView
+            android:id="@+id/activeMcpStripScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#0D0F17"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="5dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chipGroupActiveMcps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:singleLine="true" />
+        </HorizontalScrollView>
+
+        <!-- Chat Feed + Rising Popover Container -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvChat"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp" />
+
+            <!-- RISING MODEL PULSE & DYNAMIC DIFFICULTY POPOVER (Rises right above chat composer!) -->
+            <LinearLayout
+                android:id="@+id/risingModelPopover"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:layout_marginHorizontal="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_rising_popover"
+                android:elevation="12dp"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:visibility="gone">
+
+                <!-- TOP RISING TIER: Dynamic Reasoning Difficulty unlocked by the selected model -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:letterSpacing="0.06"
+                        android:text="REASONING DIFFICULTY • UNLOCKED"
+                        android:textColor="@color/pezo_gold"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+
+                    <ImageButton
+                        android:id="@+id/btnCloseRisingPopover"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Close"
+                        android:padding="4dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_close" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/llDifficultyTiers"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal" />
+
+                <TextView
+                    android:id="@+id/tvDifficultyNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:text="4 reasoning tiers supported inside your key"
+                    android:textColor="@color/pezo_text_secondary"
+                    android:textSize="11sp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="10dp"
+                    android:background="@color/pezo_border" />
+
+                <!-- LIVE PULSE MODELS DISCOVERED IN USER'S KEYS -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvPulseHeader"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:letterSpacing="0.05"
+                        android:text="● LIVE PULSE MODELS (IN YOUR KEYS)"
+                        android:textColor="@color/pezo_accent"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+
+                    <ImageButton
+                        android:id="@+id/btnRefreshPulse"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_icon_circle_muted"
+                        android:contentDescription="Run Pulse Scan"
+                        android:padding="6dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_sync"
+                        app:tint="@color/pezo_accent" />
+                </LinearLayout>
+
+                <ScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:maxHeight="250dp">
+
+                    <LinearLayout
+                        android:id="@+id/llPulseModels"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </ScrollView>
+            </LinearLayout>
+
+            <!-- QUICK ATTACH TRAY (Images / PDF / Code / Web URL) -->
+            <LinearLayout
+                android:id="@+id/attachTray"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:layout_marginHorizontal="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_card"
+                android:elevation="10dp"
+                android:orientation="horizontal"
+                android:padding="10dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/btnAttachImage"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_key_input"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:src="@drawable/ic_image" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Image"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnAttachPdf"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_key_input"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:src="@drawable/ic_pdf" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="PDF / Doc"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnAttachFile"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_key_input"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:src="@drawable/ic_cat_code"
+                        app:tint="@color/pezo_primary" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Code / Txt"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnAttachUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_key_input"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:src="@drawable/ic_cat_web"
+                        app:tint="@color/pezo_accent" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Web URL"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Bottom Composer Container (Navigation bar + IME inset applied dynamically here) -->
+        <LinearLayout
+            android:id="@+id/composerContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/pezo_bg"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="10dp">
+
+            <!-- Staged Attachments Preview Chips -->
+            <HorizontalScrollView
+                android:id="@+id/attachmentPreviewScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/llStagedAttachments"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Claude Code / Gemini Style Two-Tier Rounded Dark Composer -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_composer"
+                android:orientation="vertical"
+                android:paddingHorizontal="8dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="7dp">
+
+                <!-- Tier 1: Compact Model Pulse + Dynamic Difficulty + MCP Drawer Pills -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <!-- Live Pulse Model Pill -->
+                        <TextView
+                            android:id="@+id/btnBottomModelPill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill_teal"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="10dp"
+                            android:text="● Gemini 2.5 Flash ▾"
+                            android:textColor="@color/pezo_accent"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <!-- Dynamic Reasoning Difficulty Pill -->
+                        <TextView
+                            android:id="@+id/btnBottomDifficultyPill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill_gold"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="10dp"
+                            android:text="✦ Med"
+                            android:textColor="@color/pezo_gold"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <!-- MCP Tools Drawer Pill -->
+                        <TextView
+                            android:id="@+id/btnToolsDrawer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:background="@drawable/bg_status_muted"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="10dp"
+                            android:text="MCPs"
+                            android:textColor="@color/pezo_text_secondary"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <!-- Tier 2: + Attach | Full-width Ask Pezo | Mic | Send -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/btnAttachToggle"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_circle_muted"
+                        android:contentDescription="Attach Image, PDF, File or URL"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_add"
+                        app:tint="@color/pezo_text_primary" />
+
+                    <EditText
+                        android:id="@+id/etPrompt"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="8dp"
+                        android:layout_weight="1"
+                        android:background="@android:color/transparent"
+                        android:gravity="center_vertical|start"
+                        android:hint="@string/chat_hint"
+                        android:inputType="textMultiLine|textCapSentences"
+                        android:maxLines="5"
+                        android:minHeight="38dp"
+                        android:paddingVertical="7dp"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textColorHint="@color/pezo_text_muted"
+                        android:textDirection="anyRtl"
+                        android:textSize="15sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnMic"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_icon_circle_muted"
+                        android:contentDescription="Voice Input"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_mic"
+                        app:tint="@color/pezo_text_primary" />
+
+                    <ImageButton
+                        android:id="@+id/btnSend"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_circle"
+                        android:contentDescription="Send"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_send"
+                        app:tint="#FFFFFF" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- NAVIGATION DRAWER: Pezo Dynamic Modes + Chat History & Archive + Hub -->
+    <LinearLayout
+        android:id="@+id/drawerPanel"
+        android:layout_width="304dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="start"
+        android:background="#0D0F18"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp">
+
+        <!-- Header: Dynamic Pezo Mascot + Version -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="44dp"
+            android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- Model & Thinking Selector Pill -->
+            <ImageView
+                android:id="@+id/ivDrawerPezoAvatar"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginEnd="10dp"
+                android:contentDescription="Pezo Avatar"
+                android:src="@drawable/ic_pezo_chat" />
+
             <LinearLayout
-                android:id="@+id/btnModelPicker"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_button"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="12dp">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="Model"
-                    android:src="@drawable/ic_sparkle" />
-
-                <TextView
-                    android:id="@+id/tvSelectedModel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Gemini 2.5 Flash"
-                    android:textColor="@color/pezo_text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvThinkingBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_badge"
-                    android:paddingHorizontal="7dp"
-                    android:paddingVertical="2dp"
-                    android:text="Off"
-                    android:textColor="@color/pezo_accent"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_marginStart="4dp"
-                    android:contentDescription="Change model"
-                    android:src="@drawable/ic_chevron_down" />
-            </LinearLayout>
-
-            <!-- Compact MCP Store Button -->
-            <ImageButton
-                android:id="@+id/btnMcpSettings"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="@string/mcp_store_title"
-                android:padding="9dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_tune"
-                app:tint="@color/pezo_text_primary" />
-
-            <!-- Compact API Keys Button -->
-            <ImageButton
-                android:id="@+id/btnApiKeys"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="@string/api_keys_title"
-                android:padding="9dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_key"
-                app:tint="@color/pezo_accent" />
-        </LinearLayout>
-
-        <!-- Subtle status line -->
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:paddingHorizontal="4dp"
-            android:text="Pezo v0.4 • Local core starting…"
-            android:textColor="@color/pezo_text_secondary"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Active / Pinned MCP Quick Strip (Hidden unless user has enabled/pinned MCPs) -->
-    <HorizontalScrollView
-        android:id="@+id/activeMcpStripScroll"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#0F1626"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="6dp"
-        android:scrollbars="none"
-        android:visibility="gone">
-
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/chipGroupActiveMcps"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            app:singleLine="true" />
-    </HorizontalScrollView>
-
-    <!-- Chat Feed -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rvChat"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp" />
-
-    <!-- Bottom Composer Wrapper (Navigation bar + IME inset applied dynamically here) -->
-    <LinearLayout
-        android:id="@+id/composerContainer"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/pezo_bg"
-        android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="12dp">
-
-        <!-- Sleek Full-Width Rounded Input Pill -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_composer"
-            android:gravity="bottom"
-            android:minHeight="52dp"
-            android:orientation="horizontal"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="6dp">
-
-            <!-- Claude-style Bottom-Bar Tools / MCP Toggle Drawer Button -->
-            <ImageButton
-                android:id="@+id/btnToolsDrawer"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="Active MCP Tools"
-                android:padding="9dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_tune"
-                app:tint="@color/pezo_accent" />
-
-            <!-- Full-Width Expanding Prompt Input (never squeezed!) -->
-            <EditText
-                android:id="@+id/etPrompt"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="8dp"
                 android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:gravity="center_vertical|start"
-                android:hint="@string/chat_hint"
-                android:inputType="textMultiLine|textCapSentences"
-                android:maxLines="5"
-                android:minHeight="40dp"
-                android:paddingVertical="8dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Pezo v0.5"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvDrawerModeDesc"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Autonomous AI Agent"
+                    android:textColor="@color/pezo_accent"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Dynamic Pezo Mode Switcher (Chat / Thinking / Study / Work / Creative) -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/llDrawerModePills"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <!-- + New Chat Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnNewChat"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="12dp"
+            android:text="+ New Chat"
+            android:textStyle="bold"
+            app:backgroundTint="@color/pezo_primary"
+            app:cornerRadius="12dp" />
+
+        <!-- Search Chats -->
+        <EditText
+            android:id="@+id/etSearchChats"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_key_input"
+            android:hint="Search chats…"
+            android:inputType="text"
+            android:paddingHorizontal="12dp"
+            android:singleLine="true"
+            android:textColor="@color/pezo_text_primary"
+            android:textColorHint="@color/pezo_text_muted"
+            android:textSize="13sp" />
+
+        <!-- Scrollable Recent & Archived Conversations -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="10dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.06"
+                    android:text="RECENT CHATS"
+                    android:textColor="@color/pezo_text_muted"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/llRecentSessions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="vertical" />
+
+                <!-- Collapsible Archived Chats Section -->
+                <LinearLayout
+                    android:id="@+id/btnToggleArchive"
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="12dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="8dp"
+                        android:src="@drawable/ic_archive" />
+
+                    <TextView
+                        android:id="@+id/tvArchiveHeader"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:letterSpacing="0.05"
+                        android:text="ARCHIVED CHATS (0)"
+                        android:textColor="@color/pezo_text_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_chevron_down" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/llArchivedSessions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </ScrollView>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="8dp"
+            android:background="@color/pezo_border" />
+
+        <!-- Bottom Hub Navigation -->
+        <LinearLayout
+            android:id="@+id/navBrain"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_brain"
+                app:tint="@color/pezo_primary" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Neural Brain &amp; Self-Learning"
                 android:textColor="@color/pezo_text_primary"
-                android:textColorHint="@color/pezo_text_muted"
-                android:textDirection="anyRtl"
-                android:textSize="15sp" />
+                android:textSize="13.5sp" />
+        </LinearLayout>
 
-            <!-- Compact Icon-Only Mic (STT) Button -->
-            <ImageButton
-                android:id="@+id/btnMic"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="Voice Input"
-                android:padding="9dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_mic"
-                app:tint="@color/pezo_text_primary" />
+        <LinearLayout
+            android:id="@+id/navSkills"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
 
-            <!-- Compact Circular Send Button -->
-            <ImageButton
-                android:id="@+id/btnSend"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_icon_circle"
-                android:contentDescription="Send"
-                android:padding="9dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_send"
-                app:tint="#FFFFFF" />
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_sparkle"
+                app:tint="@color/pezo_gold" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Skills &amp; Settings"
+                android:textColor="@color/pezo_text_primary"
+                android:textSize="13.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navMcpStore"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_tune"
+                app:tint="@color/pezo_accent" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="1,050+ MCP Directory"
+                android:textColor="@color/pezo_text_primary"
+                android:textSize="13.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navApiKeys"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_key"
+                app:tint="@color/pezo_accent" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="API Keys (AES-256)"
+                android:textColor="@color/pezo_text_primary"
+                android:textSize="13.5sp" />
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+</androidx.drawerlayout.widget.DrawerLayout>

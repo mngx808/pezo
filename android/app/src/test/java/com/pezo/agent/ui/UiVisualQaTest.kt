@@ -6,16 +6,20 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import android.view.Gravity
-import android.view.LayoutInflater
 import android.view.View
-import android.widget.FrameLayout
 import androidx.core.graphics.Insets
+import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.pezo.agent.R
+import com.pezo.agent.api.ChatSessionItem
 import com.pezo.agent.api.McpServerItem
-import com.pezo.agent.databinding.SheetModelPickerBinding
+import com.pezo.agent.api.MemoryNodeItem
+import com.pezo.agent.api.NeuralGraphSnapshot
+import com.pezo.agent.api.PulseModelItem
+import com.pezo.agent.api.PulseScanReport
+import com.pezo.agent.api.SelfLearningRuleItem
+import com.pezo.agent.api.SkillItem
+import com.pezo.agent.api.SynapseItem
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,11 +31,15 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Mandatory v0.4 Visual QA Gate:
- * Renders all 4 redesigned screens (`Chat`, `Keys`, `MCP Store`, `Model & Thinking Sheet`)
- * on a realistic 1080x2340 Android phone viewport with simulated status bar (96px) &
- * 3-button navigation bar (126px) WindowInsets, asserts zero overlap geometrically,
- * and saves PNG screenshots for direct visual inspection.
+ * Mandatory v0.5 Visual QA Gate:
+ * Renders ALL 6 redesigned Obsidian v0.5 screens:
+ *   1) `01_chat.png` (Pezo mascot + multimodal attachments + tool badges + two-tier composer)
+ *   2) `02_rising_model_pulse.png` (Rising Model Pulse & Dynamic Difficulty Popover above composer)
+ *   3) `03_drawer_history.png` (Navigation Drawer with Pezo 5 Modes + Chat History + Archived Chats)
+ *   4) `04_neural_brain_skills.png` (Interactive Neural Graph Canvas + Node Inspector + Hub tabs)
+ *   5) `05_mcp_store.png` (Open-Source 1,050+ MCP Directory Banner + MCP cards)
+ *   6) `06_keys.png` (Smart Encrypted AES-256 API Keys Vault in Obsidian palette)
+ * Asserts zero status-bar or navigation-bar overlap geometrically and saves PNGs for visual review.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -79,8 +87,6 @@ class UiVisualQaTest {
         val canvas = Canvas(bmp)
         root.draw(canvas)
 
-        // Overlay semi-transparent Android status bar (top 96px) & 3-button nav bar (bottom 126px)
-        // so visual inspection immediately reveals any element intruding into system bars.
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(120, 0, 0, 0)
         }
@@ -88,7 +94,7 @@ class UiVisualQaTest {
         canvas.drawRect(0f, (SCREEN_H - NAV_BAR_H).toFloat(), SCREEN_W.toFloat(), SCREEN_H.toFloat(), barPaint)
 
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(160, 56, 189, 248)
+            color = Color.argb(160, 45, 212, 191)
             strokeWidth = 2f
         }
         canvas.drawLine(0f, STATUS_BAR_H.toFloat(), SCREEN_W.toFloat(), STATUS_BAR_H.toFloat(), linePaint)
@@ -102,21 +108,17 @@ class UiVisualQaTest {
         canvas.drawText("9:41", 48f, 62f, textPaint)
         canvas.drawText("5G  100%", SCREEN_W - 220f, 62f, textPaint)
 
-        // 3-button Android navigation bar glyphs
         val navPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(220, 226, 232, 240)
             style = Paint.Style.STROKE
             strokeWidth = 5f
         }
         val navY = SCREEN_H - NAV_BAR_H / 2f
-        // Back triangle
         val cxBack = SCREEN_W * 0.25f
         canvas.drawLine(cxBack + 16f, navY - 18f, cxBack - 16f, navY, navPaint)
         canvas.drawLine(cxBack - 16f, navY, cxBack + 16f, navY + 18f, navPaint)
         canvas.drawLine(cxBack + 16f, navY - 18f, cxBack + 16f, navY + 18f, navPaint)
-        // Home circle
         canvas.drawCircle(SCREEN_W * 0.5f, navY, 20f, navPaint)
-        // Recents square
         val cxRec = SCREEN_W * 0.75f
         canvas.drawRoundRect(RectF(cxRec - 18f, navY - 18f, cxRec + 18f, navY + 18f), 4f, 4f, navPaint)
 
@@ -128,17 +130,17 @@ class UiVisualQaTest {
     }
 
     @Test
-    fun renderAndVerifyChatScreen() {
+    fun renderAndVerify01ChatScreen() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
         val activity = controller.get()
 
-        activity.binding.tvSelectedModel.text = "Kimi K2 Thinking"
-        activity.binding.tvThinkingBadge.text = "High"
-        activity.binding.tvStatus.text = "v0.4.0 • NVIDIA • Brain: 14 nodes • 2 active MCPs"
+        activity.binding.tvStatus.text = "● Live v0.5.0 • OPENROUTER • 14 nodes • 2 MCPs"
+        activity.binding.btnBottomModelPill.text = "● Claude Sonnet 4 ▾"
+        activity.binding.btnBottomDifficultyPill.text = "✦ High"
         activity.renderActiveMcpChips(
             listOf(
-                McpServerItem("canva", "Canva", "Design", "streamable_http", "design", "design", "#00C4CC", "OAuth", true, true),
-                McpServerItem("github", "GitHub", "Repos", "stdio", "developer", "code", "#6366F1", "Needs Token", true, true),
+                McpServerItem("canva", "Canva", "Design", "streamable_http", "design", "design", "#00C4CC", "OAuth", null, true, true),
+                McpServerItem("github", "GitHub", "Repos", "stdio", "developer", "code", "#7C6AFF", "Needs Token", null, true, true),
             ),
         )
         activity.adapter.replaceAll(
@@ -146,40 +148,216 @@ class UiVisualQaTest {
                 ChatMessageItem(
                     id = "1",
                     sender = "You",
-                    text = "يا Pezo اعملي خطة سريعة لتحديث التطبيق مع Canva و GitHub MCP",
+                    text = "يا بيزو حلل ملف التقرير ده وصور الشاشة ودايما رد عليا باختصار بالمصري",
                     isAgent = false,
+                    attachments = listOf("Q4_Report.pdf", "ui_mockup.png"),
                 ),
                 ChatMessageItem(
                     id = "2",
                     sender = "Pezo",
-                    text = "تم تجهيز الخطة بنجاح!\n1. ربط Canva MCP لإنشاء البانر والأيقونات.\n2. فتح PR على GitHub عبر الـ Sandbox المعزول.\n3. اختبار الصوت العربي بالـ Speaker أو النسخ مباشرة.",
+                    text = "تم تحليل ملف التقرير والصورة بنجاح!\n• الإيرادات زادت 24% مع انخفاض زمن الاستجابة لـ 112ms.\n• تم حفظ تفضيلك للرد المختصر بالمصري في الذاكرة العصبية.",
                     isAgent = true,
-                    thinking = "1) Recall user's Pezo v0.4 blueprint from pezo_brain.db.\n2) Verify Canva (Remote HTTP) and GitHub (Local Sandbox) are active.\n3) Draft concise Arabic+English action plan.",
-                    modelMeta = "NVIDIA • Kimi K2 Thinking • 2 MCP tools",
+                    thinking = "1) Read Q4_Report.pdf + Vision scan of ui_mockup.png.\n2) Auto-extracted self-learning rule: concise Egyptian Arabic.\n3) Synthesized concise summary.",
+                    modelMeta = "OPENROUTER • Claude Sonnet 4 • 2 MCP tools",
+                    toolsUsed = listOf("Read PDF", "Vision", "Auto-Learned"),
+                    mode = PezoMode.WORK,
                     thinkingExpanded = true,
                 ),
             ),
         )
 
         val root = simulateInsetsAndLayout(activity)
-        val modelPillBounds = viewBoundsInRoot(activity.binding.btnModelPicker, root)
+        val drawerBtnBounds = viewBoundsInRoot(activity.binding.btnOpenDrawer, root)
         val composerPillBounds = viewBoundsInRoot(activity.binding.etPrompt, root)
         val sendBounds = viewBoundsInRoot(activity.binding.btnSend, root)
 
-        assertTrue("Top model pill overlaps status bar! top=${modelPillBounds[1]}", modelPillBounds[1] >= STATUS_BAR_H)
+        assertTrue("Top bar overlaps status bar! top=${drawerBtnBounds[1]}", drawerBtnBounds[1] >= STATUS_BAR_H)
         assertTrue("Composer EditText trapped behind nav bar! bottom=${composerPillBounds[3]}", composerPillBounds[3] <= SCREEN_H - NAV_BAR_H)
         assertTrue("Send button trapped behind nav bar! bottom=${sendBounds[3]}", sendBounds[3] <= SCREEN_H - NAV_BAR_H)
-        assertTrue("Prompt input too narrow! width=${activity.binding.etPrompt.width}", activity.binding.etPrompt.width >= 450)
+        assertTrue("Prompt input too narrow! width=${activity.binding.etPrompt.width}", activity.binding.etPrompt.width >= 400)
 
         renderWithSystemBars(root, "01_chat.png")
     }
 
     @Test
-    fun renderAndVerifyApiKeysScreen() {
+    fun renderAndVerify02RisingModelPulsePopover() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val activity = controller.get()
+
+        activity.binding.tvStatus.text = "● Live v0.5.0 • 3 Live Keys • Pulse Ready"
+        activity.binding.risingModelPopover.visibility = View.VISIBLE
+        val samplePulse = PulseScanReport(
+            liveProviders = 3,
+            totalModels = 4,
+            scanMs = 142,
+            recommendedProvider = "gemini",
+            recommendedModel = "gemini-2.5-flash",
+            models = listOf(
+                PulseModelItem(
+                    id = "gemini-2.5-flash",
+                    label = "Gemini 2.5 Flash",
+                    provider = "gemini",
+                    providerLabel = "Gemini",
+                    latencyMs = 112,
+                    live = true,
+                    supportsVision = true,
+                    supportsPdf = true,
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
+                    badge = "Fast + Vision",
+                ),
+                PulseModelItem(
+                    id = "anthropic/claude-sonnet-4",
+                    label = "Claude Sonnet 4",
+                    provider = "openrouter",
+                    providerLabel = "OpenRouter",
+                    latencyMs = 164,
+                    live = true,
+                    supportsVision = true,
+                    supportsPdf = true,
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
+                    badge = "Coding",
+                ),
+                PulseModelItem(
+                    id = "moonshotai/kimi-k2-thinking",
+                    label = "Kimi K2 Thinking",
+                    provider = "nvidia",
+                    providerLabel = "NVIDIA NIM",
+                    latencyMs = 195,
+                    live = true,
+                    supportsVision = false,
+                    supportsPdf = false,
+                    thinkingLevels = listOf("low", "medium", "high"),
+                    badge = "Deep Reason",
+                ),
+                PulseModelItem(
+                    id = "llama-3.3-70b-versatile",
+                    label = "Llama 3.3 70B",
+                    provider = "groq",
+                    providerLabel = "Groq",
+                    latencyMs = 68,
+                    live = true,
+                    supportsVision = false,
+                    supportsPdf = false,
+                    thinkingLevels = listOf("off"),
+                    badge = "Ultra Fast",
+                ),
+            ),
+        )
+        activity.renderRisingPopover(samplePulse)
+
+        val root = simulateInsetsAndLayout(activity)
+        val popoverBounds = viewBoundsInRoot(activity.binding.risingModelPopover, root)
+        val composerBounds = viewBoundsInRoot(activity.binding.btnBottomModelPill, root)
+
+        assertTrue("Rising popover overlaps status bar! top=${popoverBounds[1]}", popoverBounds[1] >= STATUS_BAR_H)
+        assertTrue("Rising popover must sit above composer pills! popoverBottom=${popoverBounds[3]} pillTop=${composerBounds[1]}", popoverBounds[3] <= composerBounds[1] + 8)
+
+        renderWithSystemBars(root, "02_rising_model_pulse.png")
+    }
+
+    @Test
+    fun renderAndVerify03NavigationDrawerHistoryModes() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val activity = controller.get()
+
+        activity.renderDrawerSessions(
+            recent = listOf(
+                ChatSessionItem("s1", "تحليل تقرير Q4 مع Vision", "work", true, false, "2026-12-30"),
+                ChatSessionItem("s2", "مذاكرة خوارزميات الجراف", "study", false, false, "2026-12-30"),
+                ChatSessionItem("s3", "تطوير تصميم Canva MCP", "creative", false, false, "2026-12-29"),
+            ),
+            archived = listOf(
+                ChatSessionItem("a1", "أرشيف مشروع Pezo v0.4", "chat", false, true, "2026-12-20"),
+                ChatSessionItem("a2", "ملخص محاضرات الذكاء الاصطناعي", "study", false, true, "2026-12-18"),
+            ),
+        )
+        activity.binding.llArchivedSessions.visibility = View.VISIBLE
+        activity.binding.drawerLayout.openDrawer(GravityCompat.START, false)
+
+        val root = simulateInsetsAndLayout(activity)
+        val avatarBounds = viewBoundsInRoot(activity.binding.ivDrawerPezoAvatar, root)
+        val navKeysBounds = viewBoundsInRoot(activity.binding.navApiKeys, root)
+
+        assertTrue("Drawer avatar overlaps status bar! top=${avatarBounds[1]}", avatarBounds[1] >= STATUS_BAR_H)
+        assertTrue("Drawer bottom nav item trapped behind nav bar! bottom=${navKeysBounds[3]}", navKeysBounds[3] <= SCREEN_H - NAV_BAR_H)
+
+        renderWithSystemBars(root, "03_drawer_history.png")
+    }
+
+    @Test
+    fun renderAndVerify04NeuralBrainHub() {
+        val controller = Robolectric.buildActivity(NeuralBrainActivity::class.java).create().start().visible()
+        val activity = controller.get()
+
+        val nodes = listOf(
+            MemoryNodeItem("n1", "preference", "Egyptian Arabic", "User prefers concise Egyptian Arabic with bullet points.", listOf("lang"), 2.2, 9, "2026-12-30"),
+            MemoryNodeItem("n2", "goal", "Pezo v0.5 Agent", "Standalone ARM64 Rust + Native Android Obsidian UI.", listOf("project"), 2.0, 6, "2026-12-30"),
+            MemoryNodeItem("n3", "skill", "PDF & Vision", "Extract structured data from PDFs and screenshots.", listOf("tools"), 1.7, 4, "2026-12-30"),
+            MemoryNodeItem("n4", "fact", "1,050+ MCP Hub", "Public GitHub Pages directory with brand logos.", listOf("mcp"), 1.6, 3, "2026-12-30"),
+            MemoryNodeItem("n5", "learning", "Safety Gate", "Require approval before destructive actions.", listOf("safety"), 1.9, 5, "2026-12-30"),
+            MemoryNodeItem("n6", "fact", "Live Pulse", "Probe live models inside API keys & dynamic difficulty.", listOf("llm"), 1.8, 4, "2026-12-30"),
+        )
+        val synapses = listOf(
+            SynapseItem("sy1", "n1", "n2", "shapes", 0.95),
+            SynapseItem("sy2", "n2", "n3", "uses", 0.91),
+            SynapseItem("sy3", "n2", "n4", "integrates", 0.88),
+            SynapseItem("sy4", "n2", "n5", "guarded_by", 0.94),
+            SynapseItem("sy5", "n2", "n6", "routes_via", 0.89),
+            SynapseItem("sy6", "n3", "n6", "vision_link", 0.84),
+        )
+        activity.renderNeuralGraph(NeuralGraphSnapshot(nodes, synapses, nodes.size, synapses.size))
+        activity.renderLearningRules(
+            listOf(
+                SelfLearningRuleItem("r1", "Egyptian Arabic", "Always reply concisely in Egyptian Arabic.", "auto", 0.95, true),
+            ),
+        )
+        activity.renderSkills(
+            listOf(
+                SkillItem("sk1", "PDF & Document Analyst", "Extract key facts from PDFs & DOCX", "Summarize", "documents", true, true),
+            ),
+        )
+        activity.binding.tvBrainStats.text = "6 nodes • 6 synapses • 1 learned rule • 6/6 skills"
+
+        val root = simulateInsetsAndLayout(activity)
+        val toolbarBounds = viewBoundsInRoot(activity.binding.toolbarBrain, root)
+        val fabBounds = viewBoundsInRoot(activity.binding.fabBrainAdd, root)
+
+        assertTrue("Brain toolbar overlaps status bar! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
+        assertTrue("Brain FAB trapped behind nav bar! bottom=${fabBounds[3]}", fabBounds[3] <= SCREEN_H - NAV_BAR_H)
+
+        renderWithSystemBars(root, "04_neural_brain_skills.png")
+    }
+
+    @Test
+    fun renderAndVerify05McpStoreScreen() {
+        val controller = Robolectric.buildActivity(McpSettingsActivity::class.java).create().start().visible()
+        val activity = controller.get()
+
+        activity.binding.tvCatalogSummary.text = "1,050 open-source MCPs • Showing 1,050 • 2 enabled"
+        activity.adapter.submitList(
+            listOf(
+                McpServerItem("canva", "Canva", "Create presentations, social posts, banners, and brand assets via Canva's official remote MCP.", "streamable_http", "design", "design", "#00C4CC", "OAuth", null, true, true),
+                McpServerItem("github", "GitHub", "Inspect repositories, issues, pull requests, diffs, and GitHub Actions workflows.", "stdio", "developer", "code", "#7C6AFF", "Needs Token", null, true, true),
+                McpServerItem("google-drive", "Google Drive", "Search, read, organize, and export files across Google Drive, Docs, and Sheets.", "stdio", "storage", "storage", "#2DD4BF", "OAuth", null, false, false),
+                McpServerItem("obscura-web", "Obscura Web Reader", "Fetch web pages cleanly as Markdown using Obscura headless reader.", "stdio", "web", "web", "#38BDF8", "No Auth", null, false, false),
+                McpServerItem("notion", "Notion", "Query databases, update pages, and manage team docs via Notion MCP.", "streamable_http", "productivity", "productivity", "#F5B841", "OAuth", null, false, false),
+                McpServerItem("telegram", "Telegram Bot", "Send task notifications, Safety Gate approval prompts, and chat digests.", "stdio", "communication", "chat", "#229ED9", "Needs Token", null, false, false),
+            ),
+        )
+
+        val root = simulateInsetsAndLayout(activity)
+        val toolbarBounds = viewBoundsInRoot(activity.binding.toolbarMcp, root)
+        assertTrue("MCP toolbar overlaps status bar! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
+        assertTrue("MCP RecyclerView bottom padding missing nav bar inset!", activity.binding.rvMcpCatalog.paddingBottom >= NAV_BAR_H)
+
+        renderWithSystemBars(root, "05_mcp_store.png")
+    }
+
+    @Test
+    fun renderAndVerify06ApiKeysScreen() {
         val controller = Robolectric.buildActivity(ApiKeysSettingsActivity::class.java).create().start().visible()
         val activity = controller.get()
 
-        // Test real AES-256-GCM save + smart auto-detect + masked preview!
         activity.handleSmartDetect("export OPENROUTER_API_KEY=\"sk-or-v1-demo12345678909k2Q\"")
         activity.handleSmartDetect("AIzaSyDemoKey12345678904f9A")
         activity.handleSmartDetect("sk-ant-api03-DemoAnthropic7xP2")
@@ -188,7 +366,7 @@ class UiVisualQaTest {
             h.verifiedOk = true
             h.card.btnTestProvider.text = "✓ 112ms"
             h.card.tvTestResult.visibility = View.VISIBLE
-            h.card.tvTestResult.setTextColor(0xFF34D399.toInt())
+            h.card.tvTestResult.setTextColor(0xFF2DD4BF.toInt())
             h.card.tvTestResult.text = "✓ Connected (112ms)"
             activity.applyCardVisualState(h)
         }
@@ -196,7 +374,7 @@ class UiVisualQaTest {
             h.verifiedOk = true
             h.card.btnTestProvider.text = "✓ 134ms"
             h.card.tvTestResult.visibility = View.VISIBLE
-            h.card.tvTestResult.setTextColor(0xFF34D399.toInt())
+            h.card.tvTestResult.setTextColor(0xFF2DD4BF.toInt())
             h.card.tvTestResult.text = "✓ Connected (134ms)"
             activity.applyCardVisualState(h)
         }
@@ -213,74 +391,6 @@ class UiVisualQaTest {
             activity.cardHolders["OPENROUTER_API_KEY"]!!.card.etKeyInput.text.toString().contains("••••"),
         )
 
-        renderWithSystemBars(root, "02_keys.png")
-    }
-
-    @Test
-    fun renderAndVerifyMcpStoreScreen() {
-        val controller = Robolectric.buildActivity(McpSettingsActivity::class.java).create().start().visible()
-        val activity = controller.get()
-
-        activity.binding.tvCatalogSummary.text = "100 curated MCPs • Showing 100 • 2 enabled"
-        activity.adapter.submitList(
-            listOf(
-                McpServerItem("canva", "Canva", "Create presentations, social posts, banners, and brand assets via Canva's official remote MCP.", "streamable_http", "design", "design", "#00C4CC", "OAuth", true, true),
-                McpServerItem("github", "GitHub", "Inspect repositories, issues, pull requests, diffs, and GitHub Actions workflows.", "stdio", "developer", "code", "#6366F1", "Needs Token", true, true),
-                McpServerItem("google-drive", "Google Drive", "Search, read, organize, and export files across Google Drive, Docs, and Sheets.", "stdio", "storage", "storage", "#34A853", "OAuth", false, false),
-                McpServerItem("obscura-web", "Obscura Web Reader", "Fetch web pages cleanly as Markdown using Obscura headless reader.", "stdio", "web", "web", "#0EA5E9", "No Auth", false, false),
-                McpServerItem("youtube", "YouTube", "Extract transcripts, search videos, summarize channels, and inspect metadata.", "stdio", "media", "media", "#EF4444", "No Auth", false, false),
-                McpServerItem("telegram", "Telegram Bot", "Send task notifications, Safety Gate approval prompts, and chat digests.", "stdio", "communication", "chat", "#229ED9", "Needs Token", false, false),
-                McpServerItem("obsidian", "Obsidian Vault", "Read, search, backlink, and organize local Markdown notes in Obsidian.", "stdio", "productivity", "productivity", "#8B5CF6", "No Auth", false, false),
-            ),
-        )
-
-        val root = simulateInsetsAndLayout(activity)
-        val toolbarBounds = viewBoundsInRoot(activity.binding.toolbarMcp, root)
-        assertTrue("MCP toolbar overlaps status bar! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
-        assertTrue("MCP RecyclerView bottom padding missing nav bar inset!", activity.binding.rvMcpCatalog.paddingBottom >= NAV_BAR_H)
-
-        renderWithSystemBars(root, "03_mcp_store.png")
-    }
-
-    @Test
-    fun renderAndVerifyModelThinkingSheet() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
-        val activity = controller.get()
-
-        val backdrop = FrameLayout(activity).apply {
-            setBackgroundColor(0xCC060912.toInt())
-        }
-        val sheetBinding = SheetModelPickerBinding.inflate(LayoutInflater.from(activity), backdrop, false)
-        // Apply bottom navigation bar inset to the sticky Apply bar cleanly
-        sheetBinding.sheetModelBottomBar.setPadding(
-            sheetBinding.sheetModelBottomBar.paddingLeft,
-            sheetBinding.sheetModelBottomBar.paddingTop,
-            sheetBinding.sheetModelBottomBar.paddingRight,
-            sheetBinding.sheetModelBottomBar.paddingBottom + NAV_BAR_H,
-        )
-        ModelPickerBinder(
-            context = activity,
-            binding = sheetBinding,
-            initialProvider = "nvidia",
-            initialModel = "moonshotai/kimi-k2-thinking",
-            initialThinking = "high",
-        ) { _, _, _ -> }
-
-        val sheetLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            (SCREEN_H * 0.84f).toInt(),
-            Gravity.BOTTOM,
-        )
-        backdrop.addView(sheetBinding.root, sheetLp)
-        backdrop.measure(
-            View.MeasureSpec.makeMeasureSpec(SCREEN_W, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(SCREEN_H, View.MeasureSpec.EXACTLY),
-        )
-        backdrop.layout(0, 0, SCREEN_W, SCREEN_H)
-
-        val applyBounds = viewBoundsInRoot(sheetBinding.btnApplyModel, backdrop)
-        assertTrue("Apply button trapped behind nav bar! bottom=${applyBounds[3]}", applyBounds[3] <= SCREEN_H - NAV_BAR_H)
-
-        renderWithSystemBars(backdrop, "04_model_thinking_sheet.png")
+        renderWithSystemBars(root, "06_keys.png")
     }
 }

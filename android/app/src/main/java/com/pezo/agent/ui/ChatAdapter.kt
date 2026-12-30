@@ -6,8 +6,11 @@ import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
+import com.pezo.agent.R
 import com.pezo.agent.databinding.ItemChatMessageBinding
 
 data class ChatMessageItem(
@@ -18,6 +21,9 @@ data class ChatMessageItem(
     val thinking: String? = null,
     val modelMeta: String? = null,
     val pendingApprovalId: String? = null,
+    val attachments: List<String> = emptyList(),
+    val toolsUsed: List<String> = emptyList(),
+    val mode: PezoMode = PezoMode.CHAT,
     var thinkingExpanded: Boolean = false,
 )
 
@@ -52,16 +58,39 @@ class ChatAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val msg = items[position]
         val b = holder.binding
+        val dp = b.root.resources.displayMetrics.density
 
         if (!msg.isAgent) {
             b.userBubble.visibility = View.VISIBLE
             b.agentBubble.visibility = View.GONE
             b.tvUserMessage.text = msg.text
+
+            if (msg.attachments.isNotEmpty()) {
+                b.llUserAttachments.visibility = View.VISIBLE
+                b.llUserAttachments.removeAllViews()
+                for (att in msg.attachments) {
+                    val chip = TextView(b.root.context).apply {
+                        text = "📎 $att"
+                        setTextColor(0xFF2DD4BF.toInt())
+                        textSize = 11f
+                        setBackgroundResource(R.drawable.bg_pill_teal)
+                        setPadding((9 * dp).toInt(), (3 * dp).toInt(), (9 * dp).toInt(), (3 * dp).toInt())
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = (6 * dp).toInt() }
+                    }
+                    b.llUserAttachments.addView(chip)
+                }
+            } else {
+                b.llUserAttachments.visibility = View.GONE
+            }
             return
         }
 
         b.userBubble.visibility = View.GONE
         b.agentBubble.visibility = View.VISIBLE
+        b.ivAgentAvatar.setImageResource(msg.mode.avatarRes)
         b.tvAgentLabel.text = msg.sender
         b.tvAgentMessage.text = msg.text
         b.tvModelMeta.text = msg.modelMeta.orEmpty()
@@ -79,6 +108,29 @@ class ChatAdapter(
         } else {
             b.thinkingCard.visibility = View.GONE
             b.thinkingCard.setOnClickListener(null)
+        }
+
+        if (msg.toolsUsed.isNotEmpty()) {
+            b.scrollToolBadges.visibility = View.VISIBLE
+            b.llToolBadges.removeAllViews()
+            for (tool in msg.toolsUsed) {
+                val isLearned = tool.contains("Learn", ignoreCase = true) || tool.contains("Memory", ignoreCase = true)
+                val badge = TextView(b.root.context).apply {
+                    text = "$tool ✓"
+                    setTextColor(if (isLearned) 0xFFF5B841.toInt() else 0xFF2DD4BF.toInt())
+                    textSize = 10.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(if (isLearned) R.drawable.bg_pill_gold else R.drawable.bg_pill_teal)
+                    setPadding((9 * dp).toInt(), (3 * dp).toInt(), (9 * dp).toInt(), (3 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = (6 * dp).toInt() }
+                }
+                b.llToolBadges.addView(badge)
+            }
+        } else {
+            b.scrollToolBadges.visibility = View.GONE
         }
 
         b.btnCopy.setOnClickListener { v ->

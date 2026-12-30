@@ -15,7 +15,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
-use crate::agent::AgentEngine;
+use crate::agent::{AgentEngine, ChatAttachment, ChatOptions};
 use crate::brain::NewNode;
 use crate::error::PezoError;
 use crate::llm::{curated_model_presets, LlmOverride, ProviderKind, ThinkingEffort};
@@ -129,6 +129,20 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/sync/status", get(sync_status))
         .route("/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
         .route("/api/v1/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
+        // ---------------------------------------------------------------------
+        // v0.5 Live Model Pulse, Chat Sessions & Archive, Neural Graph, Self-Learning & Skills
+        // ---------------------------------------------------------------------
+        .route("/models/pulse", get(pulse_live_models).post(pulse_live_models))
+        .route("/api/v1/models/pulse", get(pulse_live_models).post(pulse_live_models))
+        .route("/sessions", get(list_chat_sessions).post(create_chat_session))
+        .route("/sessions/{id}", patch(update_chat_session).delete(delete_chat_session))
+        .route("/sessions/{id}/messages", get(get_session_messages))
+        .route("/memory/graph", get(get_memory_graph))
+        .route("/memory/nodes/{id}", patch(update_memory_node).delete(delete_memory_node))
+        .route("/learning/rules", get(list_learning_rules).post(create_learning_rule))
+        .route("/learning/rules/{id}", patch(toggle_learning_rule).delete(delete_learning_rule))
+        .route("/skills", get(list_skills).post(upsert_skill))
+        .route("/skills/{id}", patch(toggle_skill).delete(delete_skill))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -998,6 +1012,7 @@ async fn import_sync_bundle(
 
 #[derive(Deserialize)]
 struct ChatRequestBody {
+    #[serde(default)]
     message: String,
     #[serde(default)]
     provider: Option<String>,
@@ -1005,6 +1020,12 @@ struct ChatRequestBody {
     model: Option<String>,
     #[serde(default)]
     thinking: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    attachments: Vec<ChatAttachment>,
 }
 
 async fn chat_message(
@@ -1014,21 +1035,30 @@ async fn chat_message(
     let provider = body
         .provider
         .as_deref()
+        .filter(|p| !p.eq_ignore_ascii_case("auto"))
         .and_then(ProviderKind::from_str_opt);
-    let thinking = body
-        .thinking
-        .as_deref()
-        .map(ThinkingEffort::from_str_lossy)
-        .unwrap_or(ThinkingEffort::Off);
+    let thinking_raw = body.thinking.as_deref().unwrap_or("off").trim().to_lowercase();
+    let thinking_auto = thinking_raw == "auto";
+    let thinking = if thinking_auto {
+        ThinkingEffort::Medium
+    } else {
+        ThinkingEffort::from_str_lossy(&thinking_raw)
+    };
 
     let reply = state
         .engine
-        .chat(
+        .chat_with_options(
             &body.message,
             &LlmOverride {
                 provider,
-                model: body.model.filter(|m| !m.trim().is_empty()),
+                model: body.model.filter(|m| !m.trim().is_empty() && !m.eq_ignore_ascii_case("auto")),
                 thinking,
+            },
+            &ChatOptions {
+                session_id: body.session_id,
+                mode: body.mode.unwrap_or_else(|| "chat".into()),
+                thinking_auto,
+                attachments: body.attachments,
             },
         )
         .await?;
@@ -1039,8 +1069,244 @@ async fn list_models(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "presets": curated_model_presets(),
         "providers": state.engine.llm().provider_statuses(),
-        "thinking_levels": ["off", "low", "medium", "high"],
+        "thinking_levels": ["auto", "off", "low", "medium", "high"],
     }))
+}
+
+async fn pulse_live_models(State(state): State<AppState>) -> Json<Value> {
+    let report = state.engine.llm().pulse_models().await;
+    Json(serde_json::to_value(report).unwrap_or_default())
+}
+
+#[derive(Deserialize, Default)]
+struct SessionsQuery {
+    #[serde(default)]
+    archived: bool,
+    q: Option<String>,
+    #[serde(default = "default_sessions_limit")]
+    limit: usize,
+}
+
+fn default_sessions_limit() -> usize {
+    50
+}
+
+async fn list_chat_sessions(
+    State(state): State<AppState>,
+    Query(q): Query<SessionsQuery>,
+) -> ApiResult<Json<Value>> {
+    let sessions = state
+        .engine
+        .brain()
+        .list_sessions(q.archived, q.q.as_deref(), q.limit.clamp(1, 200))?;
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+#[derive(Deserialize)]
+struct CreateSessionBody {
+    #[serde(default)]
+    title: String,
+    #[serde(default = "default_mode")]
+    mode: String,
+}
+
+fn default_mode() -> String {
+    "chat".into()
+}
+
+async fn create_chat_session(
+    State(state): State<AppState>,
+    Json(body): Json<CreateSessionBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let session = state.engine.brain().create_session(&body.title, &body.mode)?;
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(session).unwrap_or_default())))
+}
+
+#[derive(Deserialize)]
+struct UpdateSessionBody {
+    title: Option<String>,
+    mode: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+}
+
+async fn update_chat_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSessionBody>,
+) -> ApiResult<Json<Value>> {
+    let session = state.engine.brain().update_session(
+        &id,
+        body.title.as_deref(),
+        body.mode.as_deref(),
+        body.pinned,
+        body.archived,
+    )?;
+    Ok(Json(serde_json::to_value(session).unwrap_or_default()))
+}
+
+async fn delete_chat_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_session(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn get_session_messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let messages = state.engine.brain().list_chat_messages(&id, 200)?;
+    Ok(Json(json!({ "session_id": id, "messages": messages })))
+}
+
+async fn get_memory_graph(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let graph = state.engine.brain().export_neural_graph(60)?;
+    Ok(Json(serde_json::to_value(graph).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct UpdateNodeBody {
+    title: Option<String>,
+    content: Option<String>,
+    importance: Option<f64>,
+}
+
+async fn update_memory_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateNodeBody>,
+) -> ApiResult<Json<Value>> {
+    let node = state.engine.brain().update_node(
+        &id,
+        body.title.as_deref(),
+        body.content.as_deref(),
+        body.importance,
+    )?;
+    Ok(Json(serde_json::to_value(node).unwrap_or_default()))
+}
+
+async fn delete_memory_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_node(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn list_learning_rules(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rules = state.engine.brain().list_learning_rules(false)?;
+    Ok(Json(json!({ "rules": rules })))
+}
+
+#[derive(Deserialize)]
+struct CreateRuleBody {
+    title: String,
+    rule_text: String,
+    #[serde(default = "default_rule_source")]
+    source: String,
+    #[serde(default = "default_confidence")]
+    confidence: f64,
+}
+
+fn default_rule_source() -> String {
+    "manual".into()
+}
+fn default_confidence() -> f64 {
+    0.95
+}
+
+async fn create_learning_rule(
+    State(state): State<AppState>,
+    Json(body): Json<CreateRuleBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let rule = state.engine.brain().add_learning_rule(
+        &body.title,
+        &body.rule_text,
+        &body.source,
+        body.confidence,
+    )?;
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(rule).unwrap_or_default())))
+}
+
+#[derive(Deserialize)]
+struct ToggleEnabledBody {
+    enabled: bool,
+}
+
+async fn toggle_learning_rule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ToggleEnabledBody>,
+) -> ApiResult<Json<Value>> {
+    let ok = state.engine.brain().set_learning_rule_enabled(&id, body.enabled)?;
+    Ok(Json(json!({ "updated": ok, "enabled": body.enabled })))
+}
+
+async fn delete_learning_rule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_learning_rule(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn list_skills(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let skills = state.engine.brain().list_skills()?;
+    Ok(Json(json!({ "skills": skills })))
+}
+
+#[derive(Deserialize)]
+struct UpsertSkillBody {
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    description: String,
+    instructions: String,
+    #[serde(default = "default_skill_cat")]
+    category: String,
+    #[serde(default = "default_skill_enabled")]
+    enabled: bool,
+}
+
+fn default_skill_cat() -> String {
+    "custom".into()
+}
+fn default_skill_enabled() -> bool {
+    true
+}
+
+async fn upsert_skill(
+    State(state): State<AppState>,
+    Json(body): Json<UpsertSkillBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let skill = state.engine.brain().upsert_skill(
+        body.id.as_deref(),
+        &body.name,
+        &body.description,
+        &body.instructions,
+        &body.category,
+        body.enabled,
+    )?;
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(skill).unwrap_or_default())))
+}
+
+async fn toggle_skill(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ToggleEnabledBody>,
+) -> ApiResult<Json<Value>> {
+    let ok = state.engine.brain().set_skill_enabled(&id, body.enabled)?;
+    Ok(Json(json!({ "updated": ok, "enabled": body.enabled })))
+}
+
+async fn delete_skill(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_skill(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 #[derive(Deserialize)]

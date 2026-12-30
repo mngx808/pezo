@@ -1,6 +1,7 @@
 package com.pezo.agent.ui
 
 import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.widget.ImageViewCompat
@@ -31,10 +32,27 @@ class McpCatalogAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val item = items[position]
         val b = holder.binding
+        val dp = b.root.resources.displayMetrics.density
 
-        b.iconBadgeBg.background = McpIconResolver.createCircleBadge(item.accentColor)
-        b.ivMcpIcon.setImageResource(McpIconResolver.resolveIcon(item.icon, item.category))
-        ImageViewCompat.setImageTintList(b.ivMcpIcon, ColorStateList.valueOf(0xFFFFFFFF.toInt()))
+        // Load real company brand logo asynchronously with instant colored vector fallback!
+        LogoImageLoader.loadInto(
+            context = b.root.context,
+            url = item.logoUrl,
+            imageView = b.ivMcpIcon,
+            onLoaded = {
+                b.iconBadgeBg.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 13 * dp
+                    setColor(0xFF1A2033.toInt())
+                    setStroke((1.2f * dp).toInt(), McpIconResolver.parseAccentColor(item.accentColor))
+                }
+            },
+            onFallback = {
+                b.iconBadgeBg.background = McpIconResolver.createCircleBadge(item.accentColor)
+                b.ivMcpIcon.setImageResource(McpIconResolver.resolveIcon(item.icon, item.category))
+                ImageViewCompat.setImageTintList(b.ivMcpIcon, ColorStateList.valueOf(0xFFFFFFFF.toInt()))
+            },
+        )
 
         b.tvMcpTitle.text = item.title
         b.tvMcpDesc.text = item.description
@@ -42,7 +60,7 @@ class McpCatalogAdapter(
         val transportLabel = McpIconResolver.transportLabel(item.transport)
         b.tvTransportBadge.text = transportLabel
         b.tvTransportBadge.setTextColor(
-            if (transportLabel == "Remote HTTP") 0xFF38BDF8.toInt() else 0xFFA78BFA.toInt(),
+            if (transportLabel == "Remote HTTP") 0xFF2DD4BF.toInt() else 0xFFA78BFA.toInt(),
         )
 
         b.tvAuthBadge.text = item.authBadge.ifBlank { "No Auth" }

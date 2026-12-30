@@ -2,6 +2,7 @@ package com.pezo.agent.api
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -30,7 +31,7 @@ class PezoApiClient(
 
         HealthStatus(
             ok = json.optString("status") == "ok",
-            version = json.optString("version", "0.4.0"),
+            version = json.optString("version", "0.5.0"),
             nodes = brain.optInt("nodes", 0),
             synapses = brain.optInt("synapses", 0),
             checkpoints = brain.optInt("checkpoints", 0),
@@ -46,16 +47,41 @@ class PezoApiClient(
         provider: String?,
         model: String?,
         thinking: String,
+        sessionId: String? = null,
+        mode: String = "chat",
+        attachments: List<ChatAttachmentPayload> = emptyList(),
     ): ChatResponse = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("message", message)
             .put("thinking", thinking)
+            .put("mode", mode)
         if (!provider.isNullOrBlank()) payload.put("provider", provider)
         if (!model.isNullOrBlank()) payload.put("model", model)
+        if (!sessionId.isNullOrBlank()) payload.put("session_id", sessionId)
+        if (attachments.isNotEmpty()) {
+            val arr = JSONArray()
+            for (att in attachments) {
+                val obj = JSONObject()
+                    .put("kind", att.kind)
+                    .put("name", att.name)
+                    .put("mime_type", att.mimeType)
+                if (!att.textContent.isNullOrBlank()) obj.put("text_content", att.textContent)
+                if (!att.base64Data.isNullOrBlank()) obj.put("base64_data", att.base64Data)
+                if (!att.url.isNullOrBlank()) obj.put("url", att.url)
+                arr.put(obj)
+            }
+            payload.put("attachments", arr)
+        }
 
         val raw = requestJson("POST", "/chat", payload.toString())
         val json = JSONObject(raw)
+        val toolsArr = json.optJSONArray("tools_used")
+        val tools = ArrayList<String>()
+        if (toolsArr != null) {
+            for (i in 0 until toolsArr.length()) tools.add(toolsArr.getString(i))
+        }
         ChatResponse(
+            sessionId = json.optString("session_id", sessionId.orEmpty()),
             reply = json.optString("reply", ""),
             thinking = json.optString("thinking").takeIf { it.isNotBlank() && it != "null" },
             provider = json.optString("provider", provider ?: "auto"),
@@ -63,6 +89,8 @@ class PezoApiClient(
             fallbackUsed = json.optBoolean("fallback_used", false),
             recalledMemories = json.optInt("recalled_memories", 0),
             activeMcpTools = json.optInt("active_mcp_tools", 0),
+            toolsUsed = tools,
+            learnedRule = json.optString("learned_rule").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 
@@ -84,6 +112,271 @@ class PezoApiClient(
         }
         out
     }
+
+    suspend fun pulseModels(): PulseScanReport = withContext(Dispatchers.IO) {
+        val raw = requestJson("POST", "/models/pulse", "{}")
+        val json = JSONObject(raw)
+        val arr = json.optJSONArray("models")
+        val list = ArrayList<PulseModelItem>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val lvlsArr = o.optJSONArray("thinking_levels")
+                val levels = ArrayList<String>()
+                if (lvlsArr != null) {
+                    for (j in 0 until lvlsArr.length()) levels.add(lvlsArr.getString(j))
+                }
+                list.add(
+                    PulseModelItem(
+                        id = o.getString("id"),
+                        label = o.optString("label", o.getString("id")),
+                        provider = o.optString("provider", "gemini"),
+                        providerLabel = o.optString("provider_label", "Key"),
+                        latencyMs = o.optLong("latency_ms", 0L),
+                        live = o.optBoolean("live", true),
+                        supportsVision = o.optBoolean("supports_vision", false),
+                        supportsPdf = o.optBoolean("supports_pdf", false),
+                        thinkingLevels = levels.ifEmpty { listOf("off") },
+                        badge = o.optString("badge", ""),
+                    ),
+                )
+            }
+        }
+        PulseScanReport(
+            liveProviders = json.optInt("live_providers", 0),
+            totalModels = json.optInt("total_models", list.size),
+            scanMs = json.optLong("scan_ms", 0L),
+            recommendedProvider = json.optString("recommended_provider").takeIf { it.isNotBlank() && it != "null" },
+            recommendedModel = json.optString("recommended_model").takeIf { it.isNotBlank() && it != "null" },
+            models = list,
+        )
+    }
+
+    // =========================================================================
+    // Chat Sessions & Archive
+    // =========================================================================
+
+    suspend fun listSessions(archived: Boolean = false, query: String = ""): List<ChatSessionItem> =
+        withContext(Dispatchers.IO) {
+            val qs = buildString {
+                append("?archived=").append(archived)
+                if (query.isNotBlank()) append("&q=").append(enc(query.trim()))
+            }
+            val raw = requestJson("GET", "/sessions$qs", null)
+            val arr = JSONObject(raw).optJSONArray("sessions") ?: return@withContext emptyList()
+            val out = ArrayList<ChatSessionItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(parseSession(o))
+            }
+            out
+        }
+
+    suspend fun createSession(title: String = "New Chat", mode: String = "chat"): ChatSessionItem =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("title", title).put("mode", mode).toString()
+            parseSession(JSONObject(requestJson("POST", "/sessions", body)))
+        }
+
+    suspend fun updateSession(
+        id: String,
+        title: String? = null,
+        mode: String? = null,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+    ): ChatSessionItem = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (title != null) body.put("title", title)
+        if (mode != null) body.put("mode", mode)
+        if (pinned != null) body.put("pinned", pinned)
+        if (archived != null) body.put("archived", archived)
+        parseSession(JSONObject(requestJson("PATCH", "/sessions/${enc(id)}", body.toString())))
+    }
+
+    suspend fun deleteSession(id: String): Boolean = withContext(Dispatchers.IO) {
+        val raw = requestJson("DELETE", "/sessions/${enc(id)}", null)
+        JSONObject(raw).optBoolean("deleted", false)
+    }
+
+    suspend fun getSessionMessages(sessionId: String): List<StoredChatMessageItem> =
+        withContext(Dispatchers.IO) {
+            val raw = requestJson("GET", "/sessions/${enc(sessionId)}/messages", null)
+            val arr = JSONObject(raw).optJSONArray("messages") ?: return@withContext emptyList()
+            val out = ArrayList<StoredChatMessageItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val attList = ArrayList<String>()
+                o.optJSONArray("attachments")?.let { a ->
+                    for (j in 0 until a.length()) attList.add(a.getString(j))
+                }
+                val toolList = ArrayList<String>()
+                o.optJSONArray("tools_used")?.let { t ->
+                    for (j in 0 until t.length()) toolList.add(t.getString(j))
+                }
+                out.add(
+                    StoredChatMessageItem(
+                        id = o.getString("id"),
+                        sessionId = o.optString("session_id", sessionId),
+                        role = o.optString("role", "user"),
+                        content = o.optString("content", ""),
+                        thinking = o.optString("thinking").takeIf { it.isNotBlank() && it != "null" },
+                        modelMeta = o.optString("model_meta").takeIf { it.isNotBlank() && it != "null" },
+                        attachments = attList,
+                        toolsUsed = toolList,
+                        createdAt = o.optString("created_at", ""),
+                    ),
+                )
+            }
+            out
+        }
+
+    // =========================================================================
+    // Neural Brain Graph, Self-Learning Rules & Skills
+    // =========================================================================
+
+    suspend fun getMemoryGraph(): NeuralGraphSnapshot = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/memory/graph", null)
+        val json = JSONObject(raw)
+        val nodesArr = json.optJSONArray("nodes")
+        val nodes = ArrayList<MemoryNodeItem>()
+        if (nodesArr != null) {
+            for (i in 0 until nodesArr.length()) {
+                val o = nodesArr.getJSONObject(i)
+                val tags = ArrayList<String>()
+                o.optJSONArray("tags")?.let { t -> for (j in 0 until t.length()) tags.add(t.getString(j)) }
+                nodes.add(
+                    MemoryNodeItem(
+                        id = o.getString("id"),
+                        kind = o.optString("kind", "fact"),
+                        title = o.optString("title", ""),
+                        content = o.optString("content", ""),
+                        tags = tags,
+                        importance = o.optDouble("importance", 1.0),
+                        accessCount = o.optInt("access_count", 0),
+                        updatedAt = o.optString("updated_at", ""),
+                    ),
+                )
+            }
+        }
+        val synArr = json.optJSONArray("synapses")
+        val syns = ArrayList<SynapseItem>()
+        if (synArr != null) {
+            for (i in 0 until synArr.length()) {
+                val o = synArr.getJSONObject(i)
+                syns.add(
+                    SynapseItem(
+                        id = o.getString("id"),
+                        sourceId = o.getString("source_id"),
+                        targetId = o.getString("target_id"),
+                        relation = o.optString("relation", "relates"),
+                        weight = o.optDouble("weight", 0.5),
+                    ),
+                )
+            }
+        }
+        val stats = json.optJSONObject("stats") ?: JSONObject()
+        NeuralGraphSnapshot(
+            nodes = nodes,
+            synapses = syns,
+            totalNodes = stats.optInt("nodes", nodes.size),
+            totalSynapses = stats.optInt("synapses", syns.size),
+        )
+    }
+
+    suspend fun addMemoryNode(kind: String, title: String, content: String, importance: Double = 1.5) =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("kind", kind)
+                .put("title", title)
+                .put("content", content)
+                .put("importance", importance)
+                .toString()
+            requestJson("POST", "/api/v1/memory/nodes", body)
+        }
+
+    suspend fun deleteMemoryNode(id: String) = withContext(Dispatchers.IO) {
+        requestJson("DELETE", "/memory/nodes/${enc(id)}", null)
+    }
+
+    suspend fun listLearningRules(): List<SelfLearningRuleItem> = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/learning/rules", null)
+        val arr = JSONObject(raw).optJSONArray("rules") ?: return@withContext emptyList()
+        val out = ArrayList<SelfLearningRuleItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                SelfLearningRuleItem(
+                    id = o.getString("id"),
+                    title = o.optString("title", ""),
+                    ruleText = o.optString("rule_text", ""),
+                    source = o.optString("source", "auto"),
+                    confidence = o.optDouble("confidence", 0.9),
+                    enabled = o.optBoolean("enabled", true),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun addLearningRule(title: String, ruleText: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("title", title).put("rule_text", ruleText).toString()
+        requestJson("POST", "/learning/rules", body)
+    }
+
+    suspend fun toggleLearningRule(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("enabled", enabled).toString()
+        requestJson("PATCH", "/learning/rules/${enc(id)}", body)
+    }
+
+    suspend fun deleteLearningRule(id: String) = withContext(Dispatchers.IO) {
+        requestJson("DELETE", "/learning/rules/${enc(id)}", null)
+    }
+
+    suspend fun listSkills(): List<SkillItem> = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/skills", null)
+        val arr = JSONObject(raw).optJSONArray("skills") ?: return@withContext emptyList()
+        val out = ArrayList<SkillItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                SkillItem(
+                    id = o.getString("id"),
+                    name = o.optString("name", ""),
+                    description = o.optString("description", ""),
+                    instructions = o.optString("instructions", ""),
+                    category = o.optString("category", "general"),
+                    enabled = o.optBoolean("enabled", true),
+                    builtin = o.optBoolean("builtin", false),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun upsertSkill(name: String, description: String, instructions: String, category: String = "custom") =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("name", name)
+                .put("description", description)
+                .put("instructions", instructions)
+                .put("category", category)
+                .put("enabled", true)
+                .toString()
+            requestJson("POST", "/skills", body)
+        }
+
+    suspend fun toggleSkill(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("enabled", enabled).toString()
+        requestJson("PATCH", "/skills/${enc(id)}", body)
+    }
+
+    suspend fun deleteSkill(id: String) = withContext(Dispatchers.IO) {
+        requestJson("DELETE", "/skills/${enc(id)}", null)
+    }
+
+    // =========================================================================
+    // Keys, Tasks, MCP Store, Voice & Sync
+    // =========================================================================
 
     suspend fun testKeyConnection(provider: String, apiKey: String? = null): ProviderTestResponse =
         withContext(Dispatchers.IO) {
@@ -150,8 +443,9 @@ class PezoApiClient(
                         transport = o.optString("transport", "stdio"),
                         category = o.optString("category", "general"),
                         icon = o.optString("icon", "code"),
-                        accentColor = o.optString("accent_color", "#3B82F6"),
+                        accentColor = o.optString("accent_color", "#7C6AFF"),
                         authBadge = o.optString("auth_badge", "No Auth"),
+                        logoUrl = o.optString("logo_url").takeIf { it.isNotBlank() && it != "null" },
                         enabled = o.optBoolean("enabled", false),
                         pinned = o.optBoolean("pinned", false),
                         source = o.optString("source", "curated"),
@@ -175,7 +469,7 @@ class PezoApiClient(
         )
     }
 
-    suspend fun syncMcpCatalog(limit: Int = 200, registryUrl: String? = null): Int =
+    suspend fun syncMcpCatalog(limit: Int = 1200, registryUrl: String? = null): Int =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("limit", limit)
             if (!registryUrl.isNullOrBlank()) body.put("registry_url", registryUrl.trim())
@@ -213,9 +507,7 @@ class PezoApiClient(
     suspend fun synthesizeSpeech(text: String, voice: String? = null): TtsAudioPayload =
         withContext(Dispatchers.IO) {
             val bodyObj = JSONObject().put("text", text)
-            if (!voice.isNullOrBlank()) {
-                bodyObj.put("voice", voice)
-            }
+            if (!voice.isNullOrBlank()) bodyObj.put("voice", voice)
             val conn = openConnection("POST", "/voice/tts")
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.doOutput = true
@@ -290,9 +582,7 @@ class PezoApiClient(
     suspend fun syncKeysToCore(keys: Map<String, String>): Map<String, Boolean> =
         withContext(Dispatchers.IO) {
             val keyObj = JSONObject()
-            for ((k, v) in keys) {
-                keyObj.put(k, v)
-            }
+            for ((k, v) in keys) keyObj.put(k, v)
             val body = JSONObject().put("keys", keyObj).toString()
             val raw = requestJson("POST", "/config/keys", body)
             val arr = JSONObject(raw).optJSONObject("status")?.optJSONArray("keys")
@@ -315,6 +605,15 @@ class PezoApiClient(
             stateJson = json.optJSONObject("state")?.toString(2) ?: "{}",
         )
     }
+
+    private fun parseSession(o: JSONObject): ChatSessionItem = ChatSessionItem(
+        id = o.getString("id"),
+        title = o.optString("title", "Conversation"),
+        mode = o.optString("mode", "chat"),
+        pinned = o.optBoolean("pinned", false),
+        archived = o.optBoolean("archived", false),
+        updatedAt = o.optString("updated_at", ""),
+    )
 
     private fun parseTaskResult(json: JSONObject): TaskResult {
         val task = json.optJSONObject("task") ?: JSONObject()

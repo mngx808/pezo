@@ -294,9 +294,17 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 impl ChatMessage {
@@ -304,6 +312,7 @@ impl ChatMessage {
         Self {
             role: "system".to_string(),
             content: content.into(),
+            images: Vec::new(),
         }
     }
 
@@ -311,6 +320,15 @@ impl ChatMessage {
         Self {
             role: "user".to_string(),
             content: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            images,
         }
     }
 
@@ -318,6 +336,7 @@ impl ChatMessage {
         Self {
             role: "assistant".to_string(),
             content: content.into(),
+            images: Vec::new(),
         }
     }
 }
@@ -384,6 +403,76 @@ pub struct ProviderTestResult {
     pub message: String,
 }
 
+/// Live model discovered inside a configured API key during a lightweight Pulse Scan (`GET /models`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulseModelEntry {
+    pub id: String,
+    pub label: String,
+    pub provider: ProviderKind,
+    pub provider_label: String,
+    pub latency_ms: u64,
+    pub live: bool,
+    pub supports_vision: bool,
+    pub supports_pdf: bool,
+    pub thinking_levels: Vec<String>,
+    pub badge: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulseScanReport {
+    pub live_providers: usize,
+    pub total_models: usize,
+    pub scan_ms: u64,
+    pub recommended_provider: Option<ProviderKind>,
+    pub recommended_model: Option<String>,
+    pub models: Vec<PulseModelEntry>,
+}
+
+/// Infers unlocked reasoning/difficulty tiers & multimodal capabilities for a model ID.
+pub fn infer_model_capabilities(provider: ProviderKind, model_id: &str) -> (Vec<String>, bool, bool, String) {
+    let m = model_id.to_lowercase();
+    let levels = if m.contains("o1") || m.contains("o3") || m.contains("o4") {
+        vec!["low".into(), "medium".into(), "high".into()]
+    } else if m.contains("gemini-2.5")
+        || m.contains("claude-sonnet-4")
+        || m.contains("claude-opus-4")
+        || m.contains("claude-3-7")
+        || m.contains("thinking")
+        || m.contains("deepseek-r1")
+        || m.contains("nemotron")
+        || m.contains("glm4.7")
+        || m.contains("minimax-m2")
+        || m.contains("qwen3")
+        || m.contains("grok-3-mini")
+    {
+        vec!["off".into(), "low".into(), "medium".into(), "high".into()]
+    } else {
+        vec!["off".into()]
+    };
+
+    let vision = m.contains("gemini")
+        || m.contains("claude-3")
+        || m.contains("claude-sonnet-4")
+        || m.contains("claude-opus-4")
+        || m.contains("gpt-4")
+        || m.contains("o4")
+        || m.contains("vision")
+        || m.contains("vl");
+    let pdf = m.contains("gemini") || m.contains("claude") || m.contains("gpt-4");
+    let badge = if levels.len() >= 4 && vision {
+        "Vision • 4 Tiers".into()
+    } else if levels.len() >= 3 {
+        format!("{} Thinking Tiers", levels.len())
+    } else if vision {
+        "Vision • Instant".into()
+    } else if provider == ProviderKind::Groq {
+        "Ultra-Fast".into()
+    } else {
+        "Instant".into()
+    };
+    (levels, vision, pdf, badge)
+}
+
 /// Abstraction over LLM routing so tests can swap in deterministic mocks.
 #[async_trait]
 pub trait LlmClient: Send + Sync {
@@ -394,6 +483,35 @@ pub trait LlmClient: Send + Sync {
         provider: ProviderKind,
         key_override: Option<&str>,
     ) -> ProviderTestResult;
+    async fn pulse_models(&self) -> PulseScanReport {
+        let models = curated_model_presets()
+            .into_iter()
+            .take(6)
+            .map(|p| {
+                let (levels, vision, pdf, badge) = infer_model_capabilities(p.provider, &p.id);
+                PulseModelEntry {
+                    id: p.id,
+                    label: p.label,
+                    provider: p.provider,
+                    provider_label: p.provider.to_string(),
+                    latency_ms: 42,
+                    live: true,
+                    supports_vision: vision,
+                    supports_pdf: pdf,
+                    thinking_levels: levels,
+                    badge,
+                }
+            })
+            .collect::<Vec<_>>();
+        PulseScanReport {
+            live_providers: 1,
+            total_models: models.len(),
+            scan_ms: 12,
+            recommended_provider: models.first().map(|m| m.provider),
+            recommended_model: models.first().map(|m| m.id.clone()),
+            models,
+        }
+    }
 }
 
 /// Multi-LLM Router supporting Gemini, OpenRouter, OpenAI, Anthropic (native Messages API),
@@ -559,7 +677,26 @@ impl MultiLlmRouter {
                 } else {
                     "user"
                 };
-                messages.push(json!({ "role": role, "content": msg.content }));
+                if msg.images.is_empty() {
+                    messages.push(json!({ "role": role, "content": msg.content }));
+                } else {
+                    let mut parts: Vec<Value> = msg
+                        .images
+                        .iter()
+                        .map(|img| {
+                            json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": img.mime_type,
+                                    "data": img.base64_data,
+                                }
+                            })
+                        })
+                        .collect();
+                    parts.push(json!({ "type": "text", "text": msg.content }));
+                    messages.push(json!({ "role": role, "content": parts }));
+                }
             }
         }
         if messages.is_empty() {
@@ -704,9 +841,29 @@ impl MultiLlmRouter {
         }
 
         let url = format!("{base_url}/chat/completions");
+        let serialized_messages: Vec<Value> = request
+            .messages
+            .iter()
+            .map(|m| {
+                if m.images.is_empty() {
+                    json!({ "role": m.role, "content": m.content })
+                } else {
+                    let mut parts = vec![json!({ "type": "text", "text": m.content })];
+                    for img in &m.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                            }
+                        }));
+                    }
+                    json!({ "role": m.role, "content": parts })
+                }
+            })
+            .collect();
         let mut body = json!({
             "model": model,
-            "messages": request.messages,
+            "messages": serialized_messages,
             "temperature": request.temperature,
         });
         if let Some(mt) = request.max_tokens {
@@ -976,6 +1133,169 @@ impl LlmClient for MultiLlmRouter {
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: format!("Network error: {err}"),
             },
+        }
+    }
+
+    async fn pulse_models(&self) -> PulseScanReport {
+        let total_start = Instant::now();
+        let presets = curated_model_presets();
+        let mut futures = Vec::new();
+
+        for &kind in Self::all_kinds() {
+            let Some(cfg) = self.config_for(kind) else {
+                continue;
+            };
+            let Some(api_key) = self.resolve_provider_key(kind, cfg) else {
+                continue;
+            };
+            let base_url = self.effective_base_url(kind, cfg);
+            let http = self.http.clone();
+            let presets_for_kind: Vec<ModelPreset> = presets
+                .iter()
+                .filter(|p| p.provider == kind)
+                .cloned()
+                .collect();
+
+            futures.push(async move {
+                let t0 = Instant::now();
+                let url = format!("{base_url}/models");
+                let req = if kind == ProviderKind::Anthropic {
+                    http.get(&url)
+                        .header("x-api-key", &api_key)
+                        .header("anthropic-version", "2023-06-01")
+                } else if kind == ProviderKind::OpenRouter {
+                    http.get(&url)
+                        .bearer_auth(&api_key)
+                        .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                        .header("X-Title", "Pezo Agent")
+                } else {
+                    http.get(&url).bearer_auth(&api_key)
+                };
+
+                let resp = match req.timeout(Duration::from_secs(8)).send().await {
+                    Ok(r) if r.status().is_success() => r,
+                    _ => return (false, Vec::<PulseModelEntry>::new()),
+                };
+                let latency_ms = t0.elapsed().as_millis().max(1) as u64;
+                let parsed: Value = resp.json().await.unwrap_or(Value::Null);
+
+                let mut live_ids: Vec<String> = Vec::new();
+                if let Some(arr) = parsed["data"].as_array().or_else(|| parsed["models"].as_array()) {
+                    for item in arr {
+                        let raw_id = item["id"]
+                            .as_str()
+                            .or_else(|| item["name"].as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if raw_id.is_empty() {
+                            continue;
+                        }
+                        let clean = raw_id.strip_prefix("models/").unwrap_or(raw_id).to_string();
+                        if !clean.contains("embedding")
+                            && !clean.contains("whisper")
+                            && !clean.contains("tts")
+                            && !clean.contains("moderation")
+                            && !clean.contains("dall-e")
+                        {
+                            live_ids.push(clean);
+                        }
+                    }
+                }
+
+                let provider_label = match kind {
+                    ProviderKind::Gemini => "Google Key",
+                    ProviderKind::OpenRouter => "OpenRouter Key",
+                    ProviderKind::OpenAi => "OpenAI Key",
+                    ProviderKind::Anthropic => "Anthropic Key",
+                    ProviderKind::NvidiaNim => "NVIDIA Key",
+                    ProviderKind::Groq => "Groq Key",
+                    ProviderKind::Xai => "xAI Key",
+                    ProviderKind::Custom => "Custom Key",
+                    ProviderKind::Mock => "Mock",
+                }
+                .to_string();
+
+                let mut entries: Vec<PulseModelEntry> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+
+                // 1. Prioritize curated flagship models that are confirmed live in this key (or all curated if /models returned empty)
+                for p in &presets_for_kind {
+                    let confirmed = live_ids.is_empty()
+                        || live_ids.iter().any(|lid| {
+                            lid.eq_ignore_ascii_case(&p.id)
+                                || lid.to_lowercase().starts_with(&p.id.to_lowercase())
+                        });
+                    if confirmed && seen.insert(p.id.clone()) {
+                        let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &p.id);
+                        entries.push(PulseModelEntry {
+                            id: p.id.clone(),
+                            label: p.label.clone(),
+                            provider: kind,
+                            provider_label: provider_label.clone(),
+                            latency_ms,
+                            live: true,
+                            supports_vision: vision,
+                            supports_pdf: pdf,
+                            thinking_levels: levels,
+                            badge,
+                        });
+                    }
+                }
+
+                // 2. Append additional live models discovered inside the key (up to 12 total per provider)
+                for lid in live_ids {
+                    if entries.len() >= 12 {
+                        break;
+                    }
+                    if seen.insert(lid.clone()) {
+                        let pretty = lid.rsplit('/').next().unwrap_or(&lid).to_string();
+                        let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &lid);
+                        entries.push(PulseModelEntry {
+                            id: lid,
+                            label: pretty,
+                            provider: kind,
+                            provider_label: provider_label.clone(),
+                            latency_ms,
+                            live: true,
+                            supports_vision: vision,
+                            supports_pdf: pdf,
+                            thinking_levels: levels,
+                            badge,
+                        });
+                    }
+                }
+
+                (true, entries)
+            });
+        }
+
+        let results = futures_util::future::join_all(futures).await;
+        let mut live_providers = 0usize;
+        let mut all_models = Vec::new();
+        for (ok, mut list) in results {
+            if ok {
+                live_providers += 1;
+                all_models.append(&mut list);
+            }
+        }
+
+        // Rank fastest live models that support thinking & vision first
+        all_models.sort_by(|a, b| {
+            let score_a = (a.thinking_levels.len() >= 3) as u8 * 2 + a.supports_vision as u8;
+            let score_b = (b.thinking_levels.len() >= 3) as u8 * 2 + b.supports_vision as u8;
+            score_b.cmp(&score_a).then_with(|| a.latency_ms.cmp(&b.latency_ms))
+        });
+
+        let recommended_provider = all_models.first().map(|m| m.provider);
+        let recommended_model = all_models.first().map(|m| m.id.clone());
+
+        PulseScanReport {
+            live_providers,
+            total_models: all_models.len(),
+            scan_ms: total_start.elapsed().as_millis().max(1) as u64,
+            recommended_provider,
+            recommended_model,
+            models: all_models,
         }
     }
 }
