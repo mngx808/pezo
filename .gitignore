@@ -1,0 +1,18 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Secrets & local runtime state (never commit API keys or live local brain DB)
+.env
+.env.local
+pezo_brain.db
+pezo_brain.db-shm
+pezo_brain.db-wal
+state.json
+.pezo/
+
+# Editor / OS junk
+.DS_Store
+*.swp
+.vscode/
+.idea/
