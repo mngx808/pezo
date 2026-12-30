@@ -776,6 +776,13 @@ impl Brain {
             pending_approvals,
         })
     }
+
+    /// Flushes WAL frames into the main `pezo_brain.db` file before creating portable sync backups.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
 }
 
 fn row_to_node(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryNode> {

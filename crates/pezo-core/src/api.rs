@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Multipart, Path, Query, State};
@@ -20,6 +21,8 @@ use crate::error::PezoError;
 use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
+use crate::secrets::{sha256_hex, SecretVault};
+use crate::state::PortableState;
 use crate::telegram::TelegramBot;
 use crate::tools::ToolCall;
 use crate::voice::{SttRequest, TtsRequest, VoiceEngine};
@@ -33,10 +36,12 @@ pub struct AppState {
     pub voice: Arc<VoiceEngine>,
     pub web: Arc<WebFetcher>,
     pub telegram: Arc<TelegramBot>,
+    pub secrets: Arc<SecretVault>,
+    pub db_path: PathBuf,
     pub mcp_sync_limit: usize,
 }
 
-/// Builds the full `v0.2` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
+/// Builds the full `v0.3` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
 pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
     let state = AppState {
         engine: runtime.engine.clone(),
@@ -44,6 +49,8 @@ pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
         voice: runtime.voice.clone(),
         web: runtime.web.clone(),
         telegram: runtime.telegram.clone(),
+        secrets: runtime.secrets.clone(),
+        db_path: runtime.config.db_path.clone(),
         mcp_sync_limit: runtime.config.mcp.sync_limit,
     };
     build_router_with_state(state)
@@ -104,6 +111,15 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/telegram/notify", post(telegram_notify))
         .route("/telegram/poll", post(telegram_poll))
         .route("/api/v1/telegram/poll", post(telegram_poll))
+        // ---------------------------------------------------------------------
+        // v0.3 Mobile & Cloud Continuity: Secure API Keys Vault + Brain/State Sync
+        // ---------------------------------------------------------------------
+        .route("/config/keys", get(get_keys_status).post(update_keys_vault))
+        .route("/api/v1/config/keys", get(get_keys_status).post(update_keys_vault))
+        .route("/sync/status", get(sync_status))
+        .route("/api/v1/sync/status", get(sync_status))
+        .route("/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
+        .route("/api/v1/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -137,6 +153,12 @@ struct ApiError(PezoError);
 impl From<PezoError> for ApiError {
     fn from(value: PezoError) -> Self {
         Self(value)
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(value: std::io::Error) -> Self {
+        Self(PezoError::Io(value))
     }
 }
 
@@ -838,6 +860,113 @@ async fn telegram_poll(
     Ok(Json(serde_json::to_value(res).unwrap_or_default()))
 }
 
+// =============================================================================
+// v0.3 Secure API Keys Vault & Portable State/Brain Sync Endpoints
+// =============================================================================
+
+async fn get_keys_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.secrets.status()).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct UpdateKeysBody {
+    keys: HashMap<String, String>,
+}
+
+async fn update_keys_vault(
+    State(state): State<AppState>,
+    Json(body): Json<UpdateKeysBody>,
+) -> ApiResult<Json<Value>> {
+    let status = state.secrets.update_keys(&body.keys)?;
+    Ok(Json(json!({
+        "saved": true,
+        "status": status,
+    })))
+}
+
+async fn sync_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let _ = state.engine.brain().checkpoint_wal();
+    let portable = state.engine.state_store().load()?;
+    let (brain_bytes, brain_sha256) = if state.db_path.is_file() {
+        let bytes = std::fs::read(&state.db_path)?;
+        (bytes.len(), Some(sha256_hex(&bytes)))
+    } else {
+        (0, None)
+    };
+    let stats = state.engine.brain().stats()?;
+
+    Ok(Json(json!({
+        "brain_path": state.db_path,
+        "brain_bytes": brain_bytes,
+        "brain_sha256": brain_sha256,
+        "brain_stats": stats,
+        "state": portable,
+    })))
+}
+
+async fn export_sync_bundle(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    state.engine.brain().checkpoint_wal()?;
+    let portable = state.engine.state_store().load()?;
+    let db_bytes = if state.db_path.is_file() {
+        std::fs::read(&state.db_path)?
+    } else {
+        Vec::new()
+    };
+    let sha = sha256_hex(&db_bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&db_bytes);
+
+    Ok(Json(json!({
+        "schema_version": 1,
+        "brain_bytes": db_bytes.len(),
+        "brain_sha256": sha,
+        "brain_db_base64": b64,
+        "state": portable,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ImportSyncBundleBody {
+    state: Option<PortableState>,
+    brain_db_base64: Option<String>,
+    expected_sha256: Option<String>,
+}
+
+async fn import_sync_bundle(
+    State(state): State<AppState>,
+    Json(body): Json<ImportSyncBundleBody>,
+) -> ApiResult<Json<Value>> {
+    let mut restored_state = false;
+    let mut restored_brain_bytes = 0usize;
+
+    if let Some(ref portable) = body.state {
+        state.engine.state_store().save(portable)?;
+        restored_state = true;
+    }
+
+    if let Some(ref b64) = body.brain_db_base64 {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| ApiError(PezoError::Config(format!("invalid brain_db_base64: {e}"))))?;
+        if let Some(ref expected) = body.expected_sha256 {
+            let actual = sha256_hex(&bytes);
+            if actual != expected.to_lowercase() {
+                return Err(ApiError(PezoError::Config(format!(
+                    "brain_sha256 mismatch: expected {expected}, got {actual}"
+                ))));
+            }
+        }
+        // Save verified backup snapshot alongside pezo_brain.db without corrupting an open WAL.
+        let snapshot_path = state.db_path.with_extension("db.synced");
+        std::fs::write(&snapshot_path, &bytes)?;
+        restored_brain_bytes = bytes.len();
+    }
+
+    Ok(Json(json!({
+        "restored_state": restored_state,
+        "synced_brain_bytes": restored_brain_bytes,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,6 +1014,7 @@ mod tests {
         let voice = Arc::new(VoiceEngine::from_config(&cfg).unwrap());
         let web = Arc::new(WebFetcher::from_config(&cfg.web).unwrap());
         let telegram = Arc::new(TelegramBot::from_config(&cfg.telegram).unwrap());
+        let secrets = Arc::new(SecretVault::new(dir.path().join(".env")));
         let engine = Arc::new(
             AgentEngine::new(
                 Brain::open(&cfg.db_path).unwrap(),
@@ -903,6 +1033,8 @@ mod tests {
             voice,
             web,
             telegram,
+            secrets,
+            db_path: cfg.db_path.clone(),
             mcp_sync_limit: 100,
         });
 
@@ -927,7 +1059,32 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 3. Destructive tool call returns 202 Accepted with approval_id
+        // 3. Config keys status + portable sync bundle export
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/config/keys")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sync/bundle")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 4. Destructive tool call returns 202 Accepted with approval_id
         let res = app
             .clone()
             .oneshot(

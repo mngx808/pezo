@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pezo Agent</string>
+    <string name="chat_hint">Ask Pezo anything (عربي / English)…</string>
+    <string name="send">Send</string>
+    <string name="mic_record">Mic</string>
+    <string name="mic_stop">Stop</string>
+    <string name="read_aloud">Read Aloud</string>
+    <string name="mcp_settings_title">1000+ MCP Catalog</string>
+    <string name="api_keys_title">Secure API Keys &amp; Sync</string>
+    <string name="sync_registry">Sync 1000+ MCPs</string>
+    <string name="save_and_sync_keys">Save &amp; Sync Securely</string>
+    <string name="sync_brain_now">Backup Brain &amp; State Now</string>
+    <string name="approve">Approve</string>
+    <string name="reject">Reject</string>
+    <string name="notif_channel_name">Pezo Autonomous Agent</string>
+    <string name="notif_channel_desc">Keeps Pezo Core alive in the background with checkpoint sync</string>
+</resources>

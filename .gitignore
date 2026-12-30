@@ -16,3 +16,13 @@ state.json
 *.swp
 .vscode/
 .idea/
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks

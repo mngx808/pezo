@@ -1,0 +1,54 @@
+name: Pezo On-Demand Cloud Failover
+
+# Strictly event-driven (0 cloud minutes burned when idle; never runs on a polling schedule).
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: "Optional task UUID to resume from pezo_brain.db checkpoint"
+        required: false
+        default: ""
+      goal:
+        description: "Optional new autonomous goal to run in cloud failover mode"
+        required: false
+        default: ""
+  repository_dispatch:
+    types: [pezo-failover]
+
+jobs:
+  run-pezo-failover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build & verify pezo-core
+        run: cargo test --workspace && cargo build --release -p pezo-cli
+
+      - name: Run pezo doctor
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: ./target/release/pezo doctor
+
+      - name: Resume checkpoint or run failover goal (non-interactive Safety Gate)
+        if: ${{ inputs.task_id != '' || inputs.goal != '' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "${{ inputs.task_id }}" ]; then
+            ./target/release/pezo resume "${{ inputs.task_id }}" --no-interactive
+          elif [ -n "${{ inputs.goal }}" ]; then
+            ./target/release/pezo run "${{ inputs.goal }}" --no-interactive
+          fi

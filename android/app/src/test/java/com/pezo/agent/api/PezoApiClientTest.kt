@@ -1,0 +1,168 @@
+package com.pezo.agent.api
+
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+
+class PezoApiClientTest {
+
+    private lateinit var server: ServerSocket
+    private lateinit var client: PezoApiClient
+
+    @Volatile
+    private var running = true
+
+    @Before
+    fun setUp() {
+        server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        client = PezoApiClient(
+            baseUrlProvider = { "http://127.0.0.1:$port" },
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 5_000,
+        )
+
+        thread(isDaemon = true) {
+            while (running) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                sock.use { s ->
+                    val input = s.getInputStream()
+                    val headerText = readHeaders(input)
+                    if (headerText.isEmpty()) return@use
+                    val lines = headerText.split("\r\n")
+                    val reqLine = lines.firstOrNull() ?: return@use
+                    val contentLength = lines
+                        .firstOrNull { it.lowercase().startsWith("content-length:") }
+                        ?.substringAfter(":")
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?: 0
+
+                    if (contentLength > 0) {
+                        var remaining = contentLength
+                        val buf = ByteArray(1024)
+                        while (remaining > 0) {
+                            val n = input.read(buf, 0, minOf(buf.size, remaining))
+                            if (n <= 0) break
+                            remaining -= n
+                        }
+                    }
+
+                    val path = reqLine.split(" ").getOrNull(1) ?: "/"
+                    val out = s.getOutputStream()
+                    when {
+                        path.startsWith("/health") -> {
+                            val body = """{"status":"ok","version":"0.3.0","brain":{"nodes":4,"synapses":2,"checkpoints":5,"pending_approvals":1},"mcp":{"total_catalog":1060,"active_sandboxes":1},"voice":{"default_tts_voice":"ar-EG-SalmaNeural"}}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/mcp/canva/toggle") -> {
+                            val body = """{"id":"canva","enabled":true,"active":{"pid":null},"active_tool_count":3}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/voice/tts") -> {
+                            val audio = byteArrayOf(0x49, 0x44, 0x33, 0x03)
+                            writeResp(
+                                out,
+                                "audio/mpeg",
+                                mapOf(
+                                    "X-Pezo-Voice-Provider" to "edge_neural",
+                                    "X-Pezo-Voice-Name" to "ar-EG-SalmaNeural",
+                                    "X-Pezo-Fallback-Used" to "false",
+                                ),
+                                audio,
+                            )
+                        }
+                        path.startsWith("/voice/stt") -> {
+                            val body = """{"text":"أهلاً يا Pezo","provider":"gemini_stt","model":"gemini-2.5-flash","fallback_used":false}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/config/keys") -> {
+                            val body = """{"saved":true,"status":{"keys":[{"name":"GEMINI_API_KEY","configured":true}]}}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        else -> writeResp(out, "text/plain", emptyMap(), "ok".toByteArray())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readHeaders(input: InputStream): String {
+        val baos = ByteArrayOutputStream()
+        var state = 0
+        while (true) {
+            val b = input.read()
+            if (b == -1) break
+            baos.write(b)
+            state = when {
+                state == 0 && b == '\r'.code -> 1
+                state == 1 && b == '\n'.code -> 2
+                state == 2 && b == '\r'.code -> 3
+                state == 3 && b == '\n'.code -> break
+                b == '\r'.code -> 1
+                else -> 0
+            }
+        }
+        return baos.toString(Charsets.ISO_8859_1.name())
+    }
+
+    private fun writeResp(
+        out: java.io.OutputStream,
+        contentType: String,
+        extraHeaders: Map<String, String>,
+        body: ByteArray,
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("Connection: close\r\n")
+        for ((k, v) in extraHeaders) {
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        sb.append("\r\n")
+        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    @After
+    fun tearDown() {
+        running = false
+        runCatching { server.close() }
+    }
+
+    @Test
+    fun parsesHealthToggleTtsSttAndKeySyncCleanly() = runBlocking {
+        val h = client.getHealth()
+        assertTrue(h.ok)
+        assertEquals(1060, h.totalMcpCatalog)
+        assertEquals("ar-EG-SalmaNeural", h.defaultTtsVoice)
+
+        val toggled = client.toggleMcp("canva", true)
+        assertTrue(toggled.enabled)
+        assertEquals(3, toggled.activeToolCount)
+
+        val tts = client.synthesizeSpeech("أهلاً يا Pezo")
+        assertEquals("audio/mpeg", tts.contentType)
+        assertEquals(4, tts.bytes.size)
+
+        val stt = client.transcribeAudio(byteArrayOf(1, 2, 3), "audio/wav", "clip.wav")
+        assertEquals("أهلاً يا Pezo", stt.text)
+
+        val keyStatus = client.syncKeysToCore(mapOf("GEMINI_API_KEY" to "dummy-test-only"))
+        assertEquals(true, keyStatus["GEMINI_API_KEY"])
+    }
+}
