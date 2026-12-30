@@ -11,6 +11,19 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.Pezo.AlertDialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Pezo.AlertDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.Pezo.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/pezo_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/pezo_surface</item>
+        <item name="colorOnSurface">@color/pezo_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/pezo_text_secondary</item>
+        <item name="colorPrimary">@color/pezo_primary</item>
+        <item name="android:windowBackground">@drawable/bg_rising_popover</item>
+        <item name="android:textColorPrimary">@color/pezo_text_primary</item>
+        <item name="android:textColorSecondary">@color/pezo_text_secondary</item>
     </style>
 
     <style name="Theme.Pezo.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">

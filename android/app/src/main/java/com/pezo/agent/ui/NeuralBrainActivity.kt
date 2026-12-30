@@ -1,8 +1,6 @@
 package com.pezo.agent.ui
 
-import android.content.Intent
 import android.content.res.ColorStateList
-import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -10,11 +8,11 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
@@ -26,11 +24,11 @@ import com.pezo.agent.databinding.ActivityNeuralBrainBinding
 import kotlinx.coroutines.launch
 
 /**
- * Pezo v0.5 Agent Hub:
+ * Pezo v0.6 Agent Hub:
  * 1) Interactive Neural Brain Graph (`pezo_brain.db` nodes + glowing weighted synapses)
- * 2) Self-Learning Rules (automatic & user-curated preference/correction rules)
+ * 2) Self-Learning Rules (automatic & error-driven preference/lesson rules)
  * 3) Skills Hub (built-in + custom Markdown Agent Skills)
- * 4) Settings (Open-Source MCP Registry URL, Voice/Safety overview, Brain DB backup)
+ * 4) 10-Step Continuous Autonomous Loop, Deliverables (`outputs/`) & Brain Backup
  */
 class NeuralBrainActivity : AppCompatActivity() {
 
@@ -40,7 +38,6 @@ class NeuralBrainActivity : AppCompatActivity() {
         const val TAB_LEARNING = 1
         const val TAB_SKILLS = 2
         const val TAB_SETTINGS = 3
-        const val PUBLIC_MCP_DIRECTORY_URL = "https://mngx808.github.io/pezo/"
     }
 
     internal lateinit var binding: ActivityNeuralBrainBinding
@@ -84,7 +81,7 @@ class NeuralBrainActivity : AppCompatActivity() {
             }
         }
 
-        setupSettingsPanel()
+        setupLoopAndSettingsPanel()
 
         val initialTab = intent.getIntExtra(EXTRA_INITIAL_TAB, TAB_GRAPH)
         selectTab(initialTab)
@@ -121,20 +118,8 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.fabBrainAdd.visibility = if (tab == TAB_SETTINGS) View.GONE else View.VISIBLE
     }
 
-    private fun setupSettingsPanel() {
-        binding.etSettingsRegistryUrl.setText(app.keyStore.getMcpRegistryUrl())
-        binding.btnSaveRegistryUrl.setOnClickListener {
-            val url = binding.etSettingsRegistryUrl.text.toString().trim()
-            app.keyStore.setMcpRegistryUrl(url)
-            Toast.makeText(this, "Saved MCP Registry URL", Toast.LENGTH_SHORT).show()
-        }
-        binding.btnOpenPublicMcpWeb.setOnClickListener {
-            runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PUBLIC_MCP_DIRECTORY_URL)))
-            }.onFailure {
-                Toast.makeText(this, PUBLIC_MCP_DIRECTORY_URL, Toast.LENGTH_LONG).show()
-            }
-        }
+    private fun setupLoopAndSettingsPanel() {
+        binding.btnRunLoopTask.setOnClickListener { showRunLoopTaskDialog() }
         binding.btnExportBrainBackup.setOnClickListener {
             lifecycleScope.launch {
                 runCatching { app.api.exportSyncBundle() }
@@ -161,6 +146,7 @@ class NeuralBrainActivity : AppCompatActivity() {
             val graph = runCatching { app.api.getMemoryGraph() }.getOrNull()
             val rules = runCatching { app.api.listLearningRules() }.getOrDefault(emptyList())
             val skills = runCatching { app.api.listSkills() }.getOrDefault(emptyList())
+            val loop = runCatching { app.api.getLoopStatus() }.getOrNull()
 
             if (graph != null) {
                 renderNeuralGraph(graph)
@@ -169,6 +155,15 @@ class NeuralBrainActivity : AppCompatActivity() {
             }
             renderLearningRules(rules)
             renderSkills(skills)
+
+            if (loop != null) {
+                val delivText = if (loop.deliverables.isEmpty()) {
+                    "Deliverables: No task files saved yet — run a 10-step loop task below."
+                } else {
+                    "Saved Deliverables (${loop.deliverables.size}): " + loop.deliverables.take(4).joinToString(", ")
+                }
+                binding.tvDeliverablesList.text = delivText
+            }
 
             if (graph != null) {
                 binding.tvBrainStats.text =
@@ -426,20 +421,72 @@ class NeuralBrainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAddMemoryDialog() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (18 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad / 2, pad, 0)
+    private fun styledInput(hintText: String): EditText {
+        val dp = resources.displayMetrics.density
+        return EditText(this).apply {
+            hint = hintText
+            setTextColor(0xFFF8FAFC.toInt())
+            setHintTextColor(0xFF666E85.toInt())
+            setBackgroundResource(R.drawable.bg_key_input)
+            textSize = 13.5f
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = (10 * dp).toInt() }
         }
-        val etTitle = EditText(this).apply { hint = "Memory Title (e.g. My University Major)" }
-        val etContent = EditText(this).apply { hint = "Memory details Pezo should remember…" }
-        layout.addView(etTitle)
-        layout.addView(etContent)
+    }
 
-        AlertDialog.Builder(this)
+    private fun styledDialogContainer(vararg views: View): LinearLayout {
+        val dp = resources.displayMetrics.density
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (4 * dp).toInt())
+            for (v in views) addView(v)
+        }
+    }
+
+    private fun showRunLoopTaskDialog() {
+        val etGoal = styledInput("اكتب هدف المهمة المستقلة (مثال: خطة مذاكرة أسبوعية)")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("▶ Run 10-Step Autonomous Loop")
+            .setView(styledDialogContainer(etGoal))
+            .setPositiveButton("Run Loop") { _, _ ->
+                val goal = etGoal.text.toString().trim()
+                if (goal.isNotEmpty()) {
+                    binding.btnRunLoopTask.isEnabled = false
+                    binding.tvDeliverablesList.text = "Running 10-step autonomous loop…"
+                    lifecycleScope.launch {
+                        runCatching { app.api.runTask(goal) }
+                            .onSuccess { res ->
+                                Toast.makeText(
+                                    this@NeuralBrainActivity,
+                                    "✓ Loop ${res.stagesCount}/10 done • Saved ${res.deliverablePath ?: "summary"}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                refreshAllData()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    this@NeuralBrainActivity,
+                                    "Loop error: ${err.message}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        binding.btnRunLoopTask.isEnabled = true
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddMemoryDialog() {
+        val etTitle = styledInput("Memory Title (e.g. My Project Stack)")
+        val etContent = styledInput("Memory details Pezo should remember…")
+        MaterialAlertDialogBuilder(this)
             .setTitle("Add Neural Memory Node")
-            .setView(layout)
+            .setView(styledDialogContainer(etTitle, etContent))
             .setPositiveButton("Save") { _, _ ->
                 val t = etTitle.text.toString().trim()
                 val c = etContent.text.toString().trim()
@@ -456,19 +503,11 @@ class NeuralBrainActivity : AppCompatActivity() {
     }
 
     private fun showAddLearningRuleDialog() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (18 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad / 2, pad, 0)
-        }
-        val etTitle = EditText(this).apply { hint = "Rule Title (e.g. Concise Egyptian Arabic)" }
-        val etRule = EditText(this).apply { hint = "Always reply concisely in Egyptian Arabic with clean bullet points." }
-        layout.addView(etTitle)
-        layout.addView(etRule)
-
-        AlertDialog.Builder(this)
+        val etTitle = styledInput("Rule Title (e.g. Concise Egyptian Arabic)")
+        val etRule = styledInput("Always reply concisely in Egyptian Arabic with clean bullet points.")
+        MaterialAlertDialogBuilder(this)
             .setTitle("Add Self-Learning Rule")
-            .setView(layout)
+            .setView(styledDialogContainer(etTitle, etRule))
             .setPositiveButton("Save Rule") { _, _ ->
                 val t = etTitle.text.toString().trim()
                 val r = etRule.text.toString().trim()
@@ -485,21 +524,12 @@ class NeuralBrainActivity : AppCompatActivity() {
     }
 
     private fun showAddSkillDialog() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (18 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad / 2, pad, 0)
-        }
-        val etName = EditText(this).apply { hint = "Skill Name (e.g. Flutter Debugger)" }
-        val etDesc = EditText(this).apply { hint = "Short description" }
-        val etInstr = EditText(this).apply { hint = "Instructions injected into Pezo's prompt" }
-        layout.addView(etName)
-        layout.addView(etDesc)
-        layout.addView(etInstr)
-
-        AlertDialog.Builder(this)
+        val etName = styledInput("Skill Name (e.g. Flutter Debugger)")
+        val etDesc = styledInput("Short description")
+        val etInstr = styledInput("Instructions injected into Pezo's prompt")
+        MaterialAlertDialogBuilder(this)
             .setTitle("Create Custom Agent Skill")
-            .setView(layout)
+            .setView(styledDialogContainer(etName, etDesc, etInstr))
             .setPositiveButton("Save Skill") { _, _ ->
                 val n = etName.text.toString().trim()
                 val d = etDesc.text.toString().trim()

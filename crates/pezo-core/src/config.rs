@@ -136,8 +136,8 @@ impl PezoConfig {
                 "GEMINI_BASE_URL",
                 "https://generativelanguage.googleapis.com/v1beta/openai",
             ),
-            planner_model: env_or("GEMINI_PLANNER_MODEL", "gemini-2.5-flash"),
-            coder_model: env_or("GEMINI_CODER_MODEL", "gemini-2.5-flash"),
+            planner_model: env_or("GEMINI_PLANNER_MODEL", "gemini-3.5-flash-lite"),
+            coder_model: env_or("GEMINI_CODER_MODEL", "gemini-3.5-flash-lite"),
         };
 
         let openrouter = ProviderConfig {
@@ -164,18 +164,18 @@ impl PezoConfig {
         let nvidia = ProviderConfig {
             api_key: env_non_empty("NVIDIA_API_KEY"),
             base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-            planner_model: env_or(
-                "NVIDIA_PLANNER_MODEL",
-                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            planner_model: env_or("NVIDIA_PLANNER_MODEL", "qwen/qwen4-35b-a3b"),
+            coder_model: env_or(
+                "NVIDIA_CODER_MODEL",
+                "nvidia/nemotron-3.5-lightning-30b-a3b",
             ),
-            coder_model: env_or("NVIDIA_CODER_MODEL", "qwen/qwen2.5-coder-32b-instruct"),
         };
 
         let groq = ProviderConfig {
             api_key: env_non_empty("GROQ_API_KEY"),
             base_url: env_or("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-            planner_model: env_or("GROQ_PLANNER_MODEL", "llama-3.3-70b-versatile"),
-            coder_model: env_or("GROQ_CODER_MODEL", "qwen/qwen3-32b"),
+            planner_model: env_or("GROQ_PLANNER_MODEL", "openai/gpt-oss-120b"),
+            coder_model: env_or("GROQ_CODER_MODEL", "qwen/qwen3.8-27b"),
         };
 
         let xai = ProviderConfig {
@@ -266,8 +266,8 @@ impl PezoConfig {
             gemini: ProviderConfig {
                 api_key: None,
                 base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
-                planner_model: "gemini-2.5-flash".to_string(),
-                coder_model: "gemini-2.5-flash".to_string(),
+                planner_model: "gemini-3.5-flash-lite".to_string(),
+                coder_model: "gemini-3.5-flash-lite".to_string(),
             },
             openrouter: ProviderConfig {
                 api_key: None,
@@ -290,14 +290,14 @@ impl PezoConfig {
             nvidia: ProviderConfig {
                 api_key: None,
                 base_url: "https://integrate.api.nvidia.com/v1".to_string(),
-                planner_model: "nvidia/llama-3.3-nemotron-super-49b-v1.5".to_string(),
-                coder_model: "qwen/qwen2.5-coder-32b-instruct".to_string(),
+                planner_model: "qwen/qwen4-35b-a3b".to_string(),
+                coder_model: "nvidia/nemotron-3.5-lightning-30b-a3b".to_string(),
             },
             groq: ProviderConfig {
                 api_key: None,
                 base_url: "https://api.groq.com/openai/v1".to_string(),
-                planner_model: "llama-3.3-70b-versatile".to_string(),
-                coder_model: "qwen/qwen3-32b".to_string(),
+                planner_model: "openai/gpt-oss-120b".to_string(),
+                coder_model: "qwen/qwen3.8-27b".to_string(),
             },
             xai: ProviderConfig {
                 api_key: None,

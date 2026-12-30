@@ -3,6 +3,8 @@ package com.pezo.agent.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -24,6 +26,7 @@ data class ChatMessageItem(
     val attachments: List<String> = emptyList(),
     val toolsUsed: List<String> = emptyList(),
     val mode: PezoMode = PezoMode.CHAT,
+    val generatedImageB64: String? = null,
     var thinkingExpanded: Boolean = false,
 )
 
@@ -131,6 +134,22 @@ class ChatAdapter(
             }
         } else {
             b.scrollToolBadges.visibility = View.GONE
+        }
+
+        val imgB64 = msg.generatedImageB64
+        if (!imgB64.isNullOrBlank()) {
+            val bmp = runCatching {
+                val bytes = Base64.decode(imgB64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            if (bmp != null) {
+                b.ivGeneratedImage.visibility = View.VISIBLE
+                b.ivGeneratedImage.setImageBitmap(bmp)
+            } else {
+                b.ivGeneratedImage.visibility = View.GONE
+            }
+        } else {
+            b.ivGeneratedImage.visibility = View.GONE
         }
 
         b.btnCopy.setOnClickListener { v ->

@@ -172,6 +172,7 @@ impl McpCatalog {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 user_env_json TEXT NOT NULL DEFAULT '{}',
                 allow_network INTEGER NOT NULL DEFAULT 1,
+                popularity INTEGER NOT NULL DEFAULT 1000,
                 updated_at TEXT NOT NULL
             );
 
@@ -181,16 +182,21 @@ impl McpCatalog {
             ",
         )?;
 
-        // Idempotent schema migrations for databases upgraded from v0.2/v0.3/v0.4.
+        // Idempotent schema migrations for databases upgraded from v0.2/v0.3/v0.4/v0.5.
         for alter in [
             "ALTER TABLE mcp_catalog ADD COLUMN icon TEXT NOT NULL DEFAULT 'code'",
             "ALTER TABLE mcp_catalog ADD COLUMN accent_color TEXT NOT NULL DEFAULT '#3B82F6'",
             "ALTER TABLE mcp_catalog ADD COLUMN auth_badge TEXT NOT NULL DEFAULT 'No Auth'",
             "ALTER TABLE mcp_catalog ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE mcp_catalog ADD COLUMN logo_url TEXT",
+            "ALTER TABLE mcp_catalog ADD COLUMN popularity INTEGER NOT NULL DEFAULT 1000",
         ] {
             let _ = conn.execute(alter, []);
         }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mcp_catalog_popularity ON mcp_catalog(popularity)",
+            [],
+        );
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
@@ -268,7 +274,7 @@ impl McpCatalog {
                 let normalized: Vec<RegistryNormalized> = curated
                     .servers
                     .into_iter()
-                    .take(max_entries.clamp(10, 500))
+                    .take(max_entries.clamp(10, 2000))
                     .map(RegistryNormalized::from_curated)
                     .collect();
                 let upserted = self.upsert_batch(normalized, "curated")?;
@@ -371,8 +377,8 @@ impl McpCatalog {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, logo_url, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, 0, '{}', ?18, ?19)
+                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, logo_url, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, popularity, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, 0, '{}', ?18, ?19, ?20)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
@@ -391,12 +397,14 @@ impl McpCatalog {
                     website_url = COALESCE(excluded.website_url, mcp_catalog.website_url),
                     repo_url = COALESCE(excluded.repo_url, mcp_catalog.repo_url),
                     allow_network = excluded.allow_network,
+                    popularity = excluded.popularity,
                     updated_at = excluded.updated_at",
             )?;
 
-            for item in items {
+            for (idx, item) in items.into_iter().enumerate() {
                 let args_json = serde_json::to_string(&item.args)?;
                 let env_json = serde_json::to_string(&item.required_env)?;
+                let popularity = famous_popularity_rank(&item.id, &item.title, idx);
                 stmt.execute(params![
                     item.id,
                     item.title,
@@ -416,6 +424,7 @@ impl McpCatalog {
                     item.website_url,
                     item.repo_url,
                     if item.allow_network { 1 } else { 0 },
+                    popularity,
                     now
                 ])?;
                 count += 1;
@@ -442,8 +451,8 @@ impl McpCatalog {
             let conn = self.conn.lock().expect("mcp catalog mutex poisoned");
             conn.execute(
                 "INSERT INTO mcp_catalog
-                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at)
-                 VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?6, ?7, ?8, ?9, 'code', '#38BDF8', ?10, 'custom', NULL, NULL, 0, 1, ?11, ?12, ?13)
+                 (id, title, description, source, transport, command, args_json, remote_url, required_env_json, category, icon, accent_color, auth_badge, version, website_url, repo_url, enabled, pinned, user_env_json, allow_network, popularity, updated_at)
+                 VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?6, ?7, ?8, ?9, 'code', '#7C6AFF', ?10, 'custom', NULL, NULL, 0, 1, ?11, ?12, 15, ?13)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
@@ -549,7 +558,7 @@ impl McpCatalog {
                     website_url, repo_url, enabled, pinned, user_env_json, allow_network, updated_at, logo_url
              FROM mcp_catalog
              {where_sql}
-             ORDER BY enabled DESC, pinned DESC, CASE source WHEN 'curated' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, title ASC
+             ORDER BY enabled DESC, pinned DESC, popularity ASC, title ASC
              LIMIT ? OFFSET ?"
         );
 
@@ -984,6 +993,63 @@ fn infer_category_style(id: &str, title: &str, desc: &str) -> (String, String, S
         ("ai".into(), "ai".into(), "#A855F7".into())
     } else {
         ("productivity".into(), "productivity".into(), "#3B82F6".into())
+    }
+}
+
+fn famous_popularity_rank(id: &str, title: &str, catalog_index: usize) -> i64 {
+    const FAMOUS_ORDER: &[&str] = &[
+        "github",
+        "canva",
+        "google-drive",
+        "filesystem",
+        "obscura-web",
+        "telegram",
+        "youtube",
+        "notion",
+        "obsidian",
+        "gmail",
+        "google-calendar",
+        "figma",
+        "slack",
+        "discord",
+        "whatsapp",
+        "brave-search",
+        "playwright",
+        "sqlite",
+        "postgres",
+        "postgresql",
+        "docker",
+        "memory",
+        "linear",
+        "jira",
+        "stripe",
+        "spotify",
+        "puppeteer",
+        "tavily",
+        "fetch",
+        "miro",
+        "excalidraw",
+        "supabase",
+        "firebase",
+        "cloudflare",
+        "vercel",
+    ];
+    let lower_id = id.trim().to_lowercase();
+    if let Some(pos) = FAMOUS_ORDER.iter().position(|f| *f == lower_id) {
+        return (pos + 1) as i64;
+    }
+    // Demote synthetic extended variants (like "Amadeus Flights Auto/Search/Sync") below the curated core
+    let lower_title = title.to_lowercase();
+    let is_extended_variant = lower_title.ends_with(" auto")
+        || lower_title.ends_with(" search")
+        || lower_title.ends_with(" sync")
+        || lower_title.ends_with(" analytics")
+        || lower_title.ends_with(" automation")
+        || catalog_index >= 100;
+    if is_extended_variant {
+        600 + catalog_index as i64
+    } else {
+        40 + catalog_index as i64
     }
 }
 

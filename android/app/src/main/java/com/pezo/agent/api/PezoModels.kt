@@ -92,6 +92,8 @@ data class ChatResponse(
     val activeMcpTools: Int,
     val toolsUsed: List<String> = emptyList(),
     val learnedRule: String? = null,
+    val generatedImageB64: String? = null,
+    val generatedImageMime: String? = null,
 )
 
 data class ChatSessionItem(
@@ -175,6 +177,19 @@ data class TaskResult(
     val nextTaskProposal: String?,
     val pendingApprovalId: String?,
     val stepsExecuted: Int,
+    val stagesCount: Int = 10,
+    val deliverablePath: String? = null,
+    val learnedLesson: String? = null,
+)
+
+data class LoopStatusSnapshot(
+    val loopActive: Boolean,
+    val stagesTotal: Int,
+    val activeLearningRules: Int,
+    val enabledSkills: Int,
+    val activeMcps: Int,
+    val deliverables: List<String>,
+    val stageBlueprint: List<String>,
 )
 
 data class PendingApproval(

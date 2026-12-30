@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag (e.g. v0.5.0)"
+        description: "GitHub Release tag (e.g. v0.6.0)"
         required: false
-        default: "v0.5.0"
+        default: "v0.6.0"
   push:
     tags:
       - "v*"

@@ -91,6 +91,8 @@ class PezoApiClient(
             activeMcpTools = json.optInt("active_mcp_tools", 0),
             toolsUsed = tools,
             learnedRule = json.optString("learned_rule").takeIf { it.isNotBlank() && it != "null" },
+            generatedImageB64 = json.optString("generated_image_b64").takeIf { it.isNotBlank() && it != "null" },
+            generatedImageMime = json.optString("generated_image_mime").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 
@@ -595,6 +597,28 @@ class PezoApiClient(
             out
         }
 
+    suspend fun getLoopStatus(): LoopStatusSnapshot = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/api/v1/loop/status", null)
+        val json = JSONObject(raw)
+        val delivs = ArrayList<String>()
+        json.optJSONArray("deliverables")?.let { a ->
+            for (i in 0 until a.length()) delivs.add(a.getString(i))
+        }
+        val stages = ArrayList<String>()
+        json.optJSONArray("stage_blueprint")?.let { a ->
+            for (i in 0 until a.length()) stages.add(a.getString(i))
+        }
+        LoopStatusSnapshot(
+            loopActive = json.optBoolean("loop_active", true),
+            stagesTotal = json.optInt("stages_total", 10),
+            activeLearningRules = json.optInt("active_learning_rules", 0),
+            enabledSkills = json.optInt("enabled_skills", 0),
+            activeMcps = json.optInt("active_mcps", 0),
+            deliverables = delivs,
+            stageBlueprint = stages,
+        )
+    }
+
     suspend fun exportSyncBundle(): SyncBundle = withContext(Dispatchers.IO) {
         val raw = requestJson("GET", "/sync/bundle", null)
         val json = JSONObject(raw)
@@ -623,6 +647,9 @@ class PezoApiClient(
             task.optString("next_task_proposal").takeIf { it.isNotBlank() && it != "null" }
         val pendingApp =
             json.optString("pending_approval_id").takeIf { it.isNotBlank() && it != "null" }
+        val stagesCount = json.optJSONArray("stages")?.length() ?: 10
+        val deliv = json.optString("deliverable_path").takeIf { it.isNotBlank() && it != "null" }
+        val lesson = json.optString("learned_lesson").takeIf { it.isNotBlank() && it != "null" }
         return TaskResult(
             taskId = task.optString("id", ""),
             goal = task.optString("goal", ""),
@@ -631,6 +658,9 @@ class PezoApiClient(
             nextTaskProposal = nextProp,
             pendingApprovalId = pendingApp,
             stepsExecuted = json.optInt("steps_executed", 0),
+            stagesCount = stagesCount,
+            deliverablePath = deliv,
+            learnedLesson = lesson,
         )
     }
 

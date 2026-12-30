@@ -1210,6 +1210,54 @@ impl Brain {
         })
     }
 
+    /// Reuses an existing chat session by `id`, or creates one with that exact `id` if missing.
+    /// Automatically updates placeholder titles ("New Chat" / "New Conversation") on first real message.
+    pub fn ensure_session_with_id(
+        &self,
+        id: &str,
+        suggested_title: &str,
+        mode: &str,
+    ) -> Result<ChatSession> {
+        let clean_id = id.trim();
+        if clean_id.is_empty() {
+            return self.create_session(suggested_title, mode);
+        }
+        if let Some(existing) = self.get_session(clean_id)? {
+            let is_placeholder = existing.title.eq_ignore_ascii_case("New Chat")
+                || existing.title.eq_ignore_ascii_case("New Conversation")
+                || existing.title.trim().is_empty();
+            let clean_suggested = suggested_title.trim();
+            if is_placeholder && !clean_suggested.is_empty() {
+                return self.update_session(clean_id, Some(clean_suggested), None, None, None);
+            }
+            return Ok(existing);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let clean_title = suggested_title.trim();
+        let final_title = if clean_title.is_empty() {
+            "New Conversation"
+        } else {
+            clean_title
+        };
+        let clean_mode = if mode.trim().is_empty() { "chat" } else { mode.trim() };
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, mode, pinned, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, 0, ?4, ?5)",
+            params![clean_id, final_title, clean_mode, now, now],
+        )?;
+        Ok(ChatSession {
+            id: clean_id.to_string(),
+            title: final_title.to_string(),
+            mode: clean_mode.to_string(),
+            pinned: false,
+            archived: false,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
     pub fn get_session(&self, id: &str) -> Result<Option<ChatSession>> {
         let conn = self.conn.lock().expect("brain mutex poisoned");
         let mut stmt = conn.prepare(
@@ -1593,8 +1641,10 @@ impl Brain {
         }
         let lower = trimmed.to_lowercase();
         let triggers = [
-            "دايماً", "دايما", "دائماً", "دائما", "خلي ردودك", "اتعود", "تذكر إن", "افتكر إن", "بلاش ",
+            "دايماً", "دايما", "دائماً", "دائما", "خلي ردودك", "خليك ", "اتعود", "اتكلم ",
+            "تذكر إن", "افتكر إن", "احفظ إن", "احفظ ان", "بلاش ", "اسمي ", "انا شغال ",
             "always ", "remember that ", "from now on", "prefer ", "never ", "don't ", "do not ",
+            "my name is ", "i work as ",
         ];
         if !triggers.iter().any(|t| lower.contains(t)) {
             return Ok(None);
@@ -1612,6 +1662,29 @@ impl Brain {
             0.92,
         )?;
         Ok(Some(rule))
+    }
+
+    /// Stage 8 (Self-Learning from Errors): records a concrete error & its resolution as both
+    /// a Neural Graph node and an active Self-Learning rule so Pezo evolves over time.
+    pub fn record_error_lesson(
+        &self,
+        goal: &str,
+        step_name: &str,
+        error_msg: &str,
+        fix_note: Option<&str>,
+    ) -> Result<SelfLearningRule> {
+        let step_short: String = step_name.chars().take(32).collect();
+        let goal_short: String = goal.chars().take(60).collect();
+        let err_short: String = error_msg.chars().take(140).collect();
+        let title = format!("Error Lesson: {step_short}");
+        let rule_text = match fix_note {
+            Some(fix) if !fix.trim().is_empty() => {
+                let fix_short: String = fix.trim().chars().take(160).collect();
+                format!("Task '{goal_short}' ({step_short}) hit '{err_short}' -> fixed via: {fix_short}")
+            }
+            _ => format!("Task '{goal_short}' ({step_short}) failed with '{err_short}' — avoid repeating."),
+        };
+        self.add_learning_rule(&title, &rule_text, "error_lesson", 0.90)
     }
 }
 

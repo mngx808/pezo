@@ -159,6 +159,19 @@
                 android:orientation="horizontal" />
         </HorizontalScrollView>
 
+        <!-- Optional AI-Generated Image rendered directly in chat -->
+        <ImageView
+            android:id="@+id/ivGeneratedImage"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
+            android:layout_marginTop="8dp"
+            android:adjustViewBounds="true"
+            android:background="@drawable/bg_key_input"
+            android:contentDescription="Generated image"
+            android:padding="4dp"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
         <!-- Main Agent Reply Text -->
         <TextView
             android:id="@+id/tvAgentMessage"

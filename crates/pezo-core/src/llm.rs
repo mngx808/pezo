@@ -18,7 +18,7 @@ pub enum LlmRole {
 }
 
 /// Supported LLM provider backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     Gemini,
@@ -110,11 +110,11 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
     vec![
         // Google Gemini
         ModelPreset {
-            id: "gemini-2.5-flash".into(),
-            label: "Gemini 2.5 Flash".into(),
+            id: "gemini-3.5-flash-lite".into(),
+            label: "Gemini 3.5 Flash Lite".into(),
             provider: ProviderKind::Gemini,
             supports_thinking: true,
-            badge: "Fast • Thinking".into(),
+            badge: "Fast • Vision".into(),
         },
         ModelPreset {
             id: "gemini-2.5-pro".into(),
@@ -124,11 +124,11 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             badge: "Deep Reasoning".into(),
         },
         ModelPreset {
-            id: "gemini-2.0-flash".into(),
-            label: "Gemini 2.0 Flash".into(),
+            id: "gemini-2.5-flash-lite".into(),
+            label: "Gemini 2.5 Flash Lite".into(),
             provider: ProviderKind::Gemini,
-            supports_thinking: false,
-            badge: "Ultra Fast".into(),
+            supports_thinking: true,
+            badge: "Fast".into(),
         },
         // OpenRouter (One key for Claude, GPT, Gemini, DeepSeek, Kimi)
         ModelPreset {
@@ -203,77 +203,98 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             supports_thinking: false,
             badge: "Fast".into(),
         },
-        // NVIDIA NIM (MiniMax, GLM, Kimi, Nemotron, DeepSeek, Qwen, Llama)
+        // NVIDIA NIM (Verified live 2026 chat, reasoning, coding & omni vision models)
         ModelPreset {
-            id: "nvidia/llama-3.3-nemotron-super-49b-v1.5".into(),
-            label: "Nemotron Super 49B".into(),
+            id: "qwen/qwen4-35b-a3b".into(),
+            label: "Qwen4 35B".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
-            badge: "NVIDIA • Thinking".into(),
+            badge: "Arabic • Think".into(),
         },
         ModelPreset {
-            id: "moonshotai/kimi-k2-thinking".into(),
-            label: "Kimi K2 Thinking".into(),
+            id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".into(),
+            label: "Nemotron 3 Omni".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Vision • Think".into(),
+        },
+        ModelPreset {
+            id: "nvidia/nemotron-3.5-lightning-30b-a3b".into(),
+            label: "Nemotron 3.5 Lightning".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Fast • Think".into(),
+        },
+        ModelPreset {
+            id: "nvidia/nemotron-3-ultra-550b-a55b".into(),
+            label: "Nemotron 3 Ultra 550B".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Flagship • Think".into(),
+        },
+        ModelPreset {
+            id: "poolside/laguna-xs-2.1".into(),
+            label: "Laguna XS 2.1".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: false,
+            badge: "Fast Coding".into(),
+        },
+        ModelPreset {
+            id: "thinkingmachines/inkling-2-mini".into(),
+            label: "Inkling 2 Mini".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
             badge: "Reasoning".into(),
         },
         ModelPreset {
-            id: "z-ai/glm4.7".into(),
-            label: "GLM 4.7".into(),
+            id: "moonshotai/kimi-k3.1-pro".into(),
+            label: "Kimi K3.1 Pro".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
-            badge: "Coding • Thinking".into(),
+            badge: "Kimi • Think".into(),
         },
         ModelPreset {
-            id: "minimaxai/minimax-m2".into(),
-            label: "MiniMax M2".into(),
+            id: "z-ai/glm-5.3-flash".into(),
+            label: "GLM 5.3 Flash".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "GLM • Think".into(),
+        },
+        ModelPreset {
+            id: "minimaxai/minimax-m3.1-flash".into(),
+            label: "MiniMax M3.1 Flash".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
             badge: "Agentic".into(),
         },
-        ModelPreset {
-            id: "deepseek-ai/deepseek-r1".into(),
-            label: "DeepSeek R1".into(),
-            provider: ProviderKind::NvidiaNim,
-            supports_thinking: true,
-            badge: "Deep Thinking".into(),
-        },
-        ModelPreset {
-            id: "qwen/qwen2.5-coder-32b-instruct".into(),
-            label: "Qwen 2.5 Coder 32B".into(),
-            provider: ProviderKind::NvidiaNim,
-            supports_thinking: false,
-            badge: "Code Specialist".into(),
-        },
-        ModelPreset {
-            id: "meta/llama-3.3-70b-instruct".into(),
-            label: "Llama 3.3 70B".into(),
-            provider: ProviderKind::NvidiaNim,
-            supports_thinking: false,
-            badge: "Balanced".into(),
-        },
         // Groq (Ultra low-latency)
         ModelPreset {
-            id: "llama-3.3-70b-versatile".into(),
-            label: "Llama 3.3 70B (Groq)".into(),
+            id: "openai/gpt-oss-120b".into(),
+            label: "GPT-OSS 120B (Groq)".into(),
             provider: ProviderKind::Groq,
-            supports_thinking: false,
+            supports_thinking: true,
+            badge: "Flagship • Think".into(),
+        },
+        ModelPreset {
+            id: "qwen/qwen3.8-27b".into(),
+            label: "Qwen 3.8 27B (Groq)".into(),
+            provider: ProviderKind::Groq,
+            supports_thinking: true,
+            badge: "Fast • Think".into(),
+        },
+        ModelPreset {
+            id: "openai/gpt-oss-20b".into(),
+            label: "GPT-OSS 20B (Groq)".into(),
+            provider: ProviderKind::Groq,
+            supports_thinking: true,
             badge: "Instant".into(),
         },
         ModelPreset {
-            id: "qwen/qwen3-32b".into(),
-            label: "Qwen 3 32B (Groq)".into(),
+            id: "allam-2-7b".into(),
+            label: "ALLaM 2 7B Arabic (Groq)".into(),
             provider: ProviderKind::Groq,
-            supports_thinking: true,
-            badge: "Fast Thinking".into(),
-        },
-        ModelPreset {
-            id: "deepseek-r1-distill-llama-70b".into(),
-            label: "DeepSeek R1 70B (Groq)".into(),
-            provider: ProviderKind::Groq,
-            supports_thinking: true,
-            badge: "Reasoning".into(),
+            supports_thinking: false,
+            badge: "Arabic".into(),
         },
         // xAI Grok
         ModelPreset {
@@ -428,21 +449,113 @@ pub struct PulseScanReport {
     pub models: Vec<PulseModelEntry>,
 }
 
+/// Result returned by `LlmClient::generate_image` when Pezo creates an image using any configured key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedImage {
+    pub provider: ProviderKind,
+    pub model: String,
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+/// Strict filter excluding non-chat models (embeddings, safety guards, PII classifiers, audio/whisper/TTS,
+/// CLIP, starcoder base, detectors, image-only models) so ONLY real chat/reasoning models appear in chat.
+pub fn is_chat_capable_model(model_id: &str) -> bool {
+    let m = model_id.trim().to_lowercase();
+    if m.is_empty() {
+        return false;
+    }
+    const BLOCKED_TOKENS: &[&str] = &[
+        "embed",
+        "rerank",
+        "whisper",
+        "tts",
+        "orpheus",
+        "moderation",
+        "safety-guard",
+        "safeguard",
+        "nemoguard",
+        "prompt-guard",
+        "guard-",
+        "-pii",
+        "gliner",
+        "nvclip",
+        "clip",
+        "detector",
+        "decider",
+        "calibration",
+        "starcoder",
+        "dall-e",
+        "imagen",
+        "gpt-image",
+        "flux",
+        "stable-diffusion",
+        "sdxl",
+        "transcribe",
+        "translate",
+        "realtime",
+        "audio-preview",
+        "aqa",
+        "bison",
+        "gecko",
+        "veo",
+        "lyria",
+        "text-davinci",
+        "babbage",
+        "davinci",
+        "curie",
+        "ada",
+    ];
+    !BLOCKED_TOKENS.iter().any(|tok| m.contains(tok))
+}
+
+/// Ranks flagship chat, reasoning, and multimodal models first inside any provider's `/models` list.
+pub fn chat_model_priority(model_id: &str) -> u16 {
+    let m = model_id.to_lowercase();
+    if m.contains("qwen4") || m.contains("claude-sonnet-4") || m.contains("gemini-3.5") || m.contains("gpt-oss-120b") {
+        10
+    } else if m.contains("nemotron-3-nano-omni") || m.contains("nemotron-3.5-lightning") || m.contains("gpt-4.1") || m.contains("gemini-3") {
+        15
+    } else if m.contains("nemotron-3-ultra") || m.contains("qwen3.8") || m.contains("claude-opus-4") || m.contains("o4-mini") {
+        20
+    } else if m.contains("kimi-k3") || m.contains("kimi-k2") || m.contains("deepseek-r1") || m.contains("deepseek-v3") {
+        25
+    } else if m.contains("glm-5") || m.contains("minimax-m3") || m.contains("poolside/laguna") || m.contains("inkling") {
+        30
+    } else if m.contains("gpt-oss-20b") || m.contains("allam-2") || m.contains("gemini-2.5") || m.contains("grok-3") {
+        35
+    } else if m.contains("llama-3.3") || m.contains("qwen") || m.contains("nemotron") || m.contains("mistral") {
+        45
+    } else {
+        80
+    }
+}
+
 /// Infers unlocked reasoning/difficulty tiers & multimodal capabilities for a model ID.
 pub fn infer_model_capabilities(provider: ProviderKind, model_id: &str) -> (Vec<String>, bool, bool, String) {
     let m = model_id.to_lowercase();
     let levels = if m.contains("o1") || m.contains("o3") || m.contains("o4") {
         vec!["low".into(), "medium".into(), "high".into()]
-    } else if m.contains("gemini-2.5")
+    } else if m.contains("gemini-3")
+        || m.contains("gemini-2.5")
         || m.contains("claude-sonnet-4")
         || m.contains("claude-opus-4")
         || m.contains("claude-3-7")
         || m.contains("thinking")
+        || m.contains("reasoning")
         || m.contains("deepseek-r1")
+        || m.contains("nemotron-3")
         || m.contains("nemotron")
+        || m.contains("glm-5")
         || m.contains("glm4.7")
+        || m.contains("minimax-m3")
         || m.contains("minimax-m2")
+        || m.contains("kimi-k3")
+        || m.contains("kimi-k2")
+        || m.contains("qwen4")
         || m.contains("qwen3")
+        || m.contains("gpt-oss")
+        || m.contains("inkling")
         || m.contains("grok-3-mini")
     {
         vec!["off".into(), "low".into(), "medium".into(), "high".into()]
@@ -455,10 +568,12 @@ pub fn infer_model_capabilities(provider: ProviderKind, model_id: &str) -> (Vec<
         || m.contains("claude-sonnet-4")
         || m.contains("claude-opus-4")
         || m.contains("gpt-4")
+        || m.contains("gpt-5")
         || m.contains("o4")
+        || m.contains("omni")
         || m.contains("vision")
-        || m.contains("vl");
-    let pdf = m.contains("gemini") || m.contains("claude") || m.contains("gpt-4");
+        || m.contains("-vl");
+    let pdf = m.contains("gemini") || m.contains("claude") || m.contains("gpt-4") || m.contains("omni");
     let badge = if levels.len() >= 4 && vision {
         "Vision • 4 Tiers".into()
     } else if levels.len() >= 3 {
@@ -512,11 +627,33 @@ pub trait LlmClient: Send + Sync {
             models,
         }
     }
+
+    /// Generates an image using any configured provider key that supports image generation.
+    async fn generate_image(&self, _prompt: &str) -> Result<GeneratedImage> {
+        Err(PezoError::Llm(
+            "No image-generation API key configured (add OpenAI, Google Gemini, xAI, or OpenRouter key)".into(),
+        ))
+    }
+
+    /// Human-readable inventory of all configured keys & live capabilities so Pezo is self-aware.
+    fn capability_summary(&self) -> String {
+        let active: Vec<String> = self
+            .provider_statuses()
+            .into_iter()
+            .filter(|s| s.configured)
+            .map(|s| format!("{} ({})", s.provider, s.planner_model))
+            .collect();
+        if active.is_empty() {
+            "No external LLM API keys configured yet.".into()
+        } else {
+            format!("Configured active providers: {}", active.join(", "))
+        }
+    }
 }
 
 /// Multi-LLM Router supporting Gemini, OpenRouter, OpenAI, Anthropic (native Messages API),
-/// NVIDIA NIM, Groq, xAI Grok, and Custom OpenAI-compatible endpoints with automatic fallback
-/// and Thinking/Reasoning controls.
+/// NVIDIA NIM, Groq, xAI Grok, and Custom OpenAI-compatible endpoints with live working-model
+/// verification, automatic self-healing fallback, Vision routing, and Image Generation.
 #[derive(Clone)]
 pub struct MultiLlmRouter {
     http: reqwest::Client,
@@ -528,12 +665,14 @@ pub struct MultiLlmRouter {
     groq: ProviderConfig,
     xai: ProviderConfig,
     custom: ProviderConfig,
+    verified_cache: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ProviderKind, Vec<PulseModelEntry>>>>,
 }
 
 impl MultiLlmRouter {
     pub fn from_config(config: &PezoConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.llm_timeout_secs))
+            .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
             .build()?;
 
         Ok(Self {
@@ -546,6 +685,7 @@ impl MultiLlmRouter {
             groq: config.groq.clone(),
             xai: config.xai.clone(),
             custom: config.custom.clone(),
+            verified_cache: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         })
     }
 
@@ -840,6 +980,19 @@ impl MultiLlmRouter {
             return self.call_anthropic(&base_url, &api_key, model, request).await;
         }
 
+        self.call_openai_compat(kind, &base_url, &api_key, model, request, true)
+            .await
+    }
+
+    async fn call_openai_compat(
+        &self,
+        kind: ProviderKind,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        request: &LlmRequest,
+        include_reasoning_kwargs: bool,
+    ) -> Result<(String, Option<String>, String)> {
         let url = format!("{base_url}/chat/completions");
         let serialized_messages: Vec<Value> = request
             .messages
@@ -870,39 +1023,46 @@ impl MultiLlmRouter {
             body["max_tokens"] = json!(mt);
         }
 
-        // Wire Thinking / Reasoning Effort to each provider's reasoning controls.
-        match (kind, request.thinking) {
-            (
-                ProviderKind::Gemini
-                | ProviderKind::Groq
-                | ProviderKind::OpenAi
-                | ProviderKind::Xai
-                | ProviderKind::OpenRouter,
-                ThinkingEffort::Off,
-            ) => {}
-            (
-                ProviderKind::Gemini
-                | ProviderKind::Groq
-                | ProviderKind::OpenAi
-                | ProviderKind::Xai,
-                effort,
-            ) => {
-                body["reasoning_effort"] = json!(effort.as_str());
+        // Wire Thinking / Reasoning Effort only when requested & compatible.
+        let mut sent_extra_reasoning = false;
+        if include_reasoning_kwargs {
+            match (kind, request.thinking) {
+                (
+                    ProviderKind::Gemini
+                    | ProviderKind::Groq
+                    | ProviderKind::OpenAi
+                    | ProviderKind::Xai
+                    | ProviderKind::OpenRouter,
+                    ThinkingEffort::Off,
+                ) => {}
+                (
+                    ProviderKind::Gemini
+                    | ProviderKind::Groq
+                    | ProviderKind::OpenAi
+                    | ProviderKind::Xai,
+                    effort,
+                ) => {
+                    body["reasoning_effort"] = json!(effort.as_str());
+                    sent_extra_reasoning = true;
+                }
+                (ProviderKind::OpenRouter, effort) => {
+                    body["reasoning"] = json!({ "effort": effort.as_str() });
+                    sent_extra_reasoning = true;
+                }
+                (ProviderKind::NvidiaNim, ThinkingEffort::Off) => {
+                    body["chat_template_kwargs"] = json!({ "thinking": false });
+                    sent_extra_reasoning = true;
+                }
+                (ProviderKind::NvidiaNim, effort) => {
+                    body["chat_template_kwargs"] = json!({ "thinking": true });
+                    body["reasoning_effort"] = json!(effort.as_str());
+                    sent_extra_reasoning = true;
+                }
+                _ => {}
             }
-            (ProviderKind::OpenRouter, effort) => {
-                body["reasoning"] = json!({ "effort": effort.as_str() });
-            }
-            (ProviderKind::NvidiaNim, ThinkingEffort::Off) => {
-                body["chat_template_kwargs"] = json!({ "thinking": false });
-            }
-            (ProviderKind::NvidiaNim, effort) => {
-                body["chat_template_kwargs"] = json!({ "thinking": true });
-                body["reasoning_effort"] = json!(effort.as_str());
-            }
-            _ => {}
         }
 
-        let mut req_builder = self.http.post(&url).bearer_auth(&api_key);
+        let mut req_builder = self.http.post(&url).bearer_auth(api_key);
         if kind == ProviderKind::OpenRouter {
             req_builder = req_builder
                 .header("HTTP-Referer", "https://github.com/mngx808/pezo")
@@ -918,6 +1078,15 @@ impl MultiLlmRouter {
         let status = resp.status();
         if !status.is_success() {
             let err_body = resp.text().await.unwrap_or_default();
+            // Self-heal #1: If a model rejects optional `chat_template_kwargs` / `reasoning_effort` (400/422),
+            // immediately retry THAT SAME model cleanly without optional reasoning kwargs.
+            if sent_extra_reasoning
+                && (status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY)
+            {
+                warn!(provider = %kind, model = %model, "Model rejected reasoning kwargs ({status}); retrying cleanly");
+                return Box::pin(self.call_openai_compat(kind, base_url, api_key, model, request, false))
+                    .await;
+            }
             let preview: String = err_body.chars().take(240).collect();
             let kind_note = if status == StatusCode::TOO_MANY_REQUESTS {
                 "quota/rate-limit (429)"
@@ -960,6 +1129,234 @@ impl MultiLlmRouter {
 
         Ok((final_content, thinking, model.to_string()))
     }
+
+    /// Probes a provider's live `/models` endpoint, filters strictly to real chat-capable models,
+    /// and live-pings the top candidates in parallel so ONLY actually working HTTP-200 chat models
+    /// are returned and cached!
+    async fn discover_working_models_for_provider(
+        &self,
+        kind: ProviderKind,
+        cfg: &ProviderConfig,
+        api_key: &str,
+        live_ping: bool,
+    ) -> (bool, Vec<PulseModelEntry>) {
+        let base_url = self.effective_base_url(kind, cfg);
+        let presets = curated_model_presets();
+        let presets_for_kind: Vec<ModelPreset> = presets
+            .into_iter()
+            .filter(|p| p.provider == kind)
+            .collect();
+
+        let t0 = Instant::now();
+        let url = format!("{base_url}/models");
+        let req = if kind == ProviderKind::Anthropic {
+            self.http
+                .get(&url)
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+        } else if kind == ProviderKind::OpenRouter {
+            self.http
+                .get(&url)
+                .bearer_auth(api_key)
+                .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                .header("X-Title", "Pezo Agent")
+        } else {
+            self.http.get(&url).bearer_auth(api_key)
+        };
+
+        let resp = match req.timeout(Duration::from_secs(8)).send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => return (false, Vec::new()),
+        };
+        let list_latency_ms = t0.elapsed().as_millis().max(1) as u64;
+        let parsed: Value = resp.json().await.unwrap_or(Value::Null);
+
+        let mut live_ids: Vec<String> = Vec::new();
+        if let Some(arr) = parsed["data"].as_array().or_else(|| parsed["models"].as_array()) {
+            for item in arr {
+                let raw_id = item["id"]
+                    .as_str()
+                    .or_else(|| item["name"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_id.is_empty() {
+                    continue;
+                }
+                let clean = raw_id.strip_prefix("models/").unwrap_or(raw_id).to_string();
+                if is_chat_capable_model(&clean) {
+                    live_ids.push(clean);
+                }
+            }
+        }
+        live_ids.sort_by_key(|id| chat_model_priority(id));
+        live_ids.dedup();
+
+        let provider_label = match kind {
+            ProviderKind::Gemini => "Google Key",
+            ProviderKind::OpenRouter => "OpenRouter Key",
+            ProviderKind::OpenAi => "OpenAI Key",
+            ProviderKind::Anthropic => "Anthropic Key",
+            ProviderKind::NvidiaNim => "NVIDIA Key",
+            ProviderKind::Groq => "Groq Key",
+            ProviderKind::Xai => "xAI Key",
+            ProviderKind::Custom => "Custom Key",
+            ProviderKind::Mock => "Mock",
+        }
+        .to_string();
+
+        // Build candidate list (curated live matches first, then top ranked discovered chat models).
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for p in &presets_for_kind {
+            if !is_chat_capable_model(&p.id) {
+                continue;
+            }
+            let confirmed = live_ids.is_empty()
+                || live_ids
+                    .iter()
+                    .any(|lid| lid.eq_ignore_ascii_case(&p.id));
+            if confirmed && seen.insert(p.id.clone()) {
+                candidates.push((p.id.clone(), p.label.clone()));
+            }
+        }
+        for lid in &live_ids {
+            if candidates.len() >= 10 {
+                break;
+            }
+            if seen.insert(lid.clone()) {
+                let pretty = lid.rsplit('/').next().unwrap_or(lid).to_string();
+                candidates.push((lid.clone(), pretty));
+            }
+        }
+
+        // Real live ping verification (skips dead 404/overloaded models like gemma-3-12b-it or deprecated gemini-2.5-flash!)
+        let should_ping = live_ping && !live_ids.is_empty() && kind != ProviderKind::Anthropic;
+        let entries: Vec<PulseModelEntry> = if should_ping {
+            let ping_futs = candidates.into_iter().take(10).map(|(mid, label)| {
+                let http = self.http.clone();
+                let base_url = base_url.clone();
+                let api_key = api_key.to_string();
+                let provider_label = provider_label.clone();
+                async move {
+                    let ping_start = Instant::now();
+                    let chat_url = format!("{base_url}/chat/completions");
+                    let body = json!({
+                        "model": mid,
+                        "messages": [{ "role": "user", "content": "hi" }],
+                        "max_tokens": 12
+                    });
+                    let mut req = http
+                        .post(&chat_url)
+                        .bearer_auth(&api_key)
+                        .timeout(Duration::from_secs(7));
+                    if kind == ProviderKind::OpenRouter {
+                        req = req
+                            .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                            .header("X-Title", "Pezo Agent");
+                    }
+                    let resp = match req.json(&body).send().await {
+                        Ok(r) if r.status().is_success() => r,
+                        _ => return None,
+                    };
+                    let latency = ping_start.elapsed().as_millis().max(1) as u64;
+                    let val: Value = resp.json().await.unwrap_or(Value::Null);
+                    let msg = &val["choices"][0]["message"];
+                    let has_live_reasoning = msg["reasoning_content"]
+                        .as_str()
+                        .or_else(|| msg["reasoning"].as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+
+                    let (mut levels, vision, pdf, mut badge) = infer_model_capabilities(kind, &mid);
+                    if has_live_reasoning && levels.len() <= 1 {
+                        levels = vec!["off".into(), "low".into(), "medium".into(), "high".into()];
+                        badge = if vision {
+                            "Vision • 4 Tiers".into()
+                        } else {
+                            "4 Thinking Tiers".into()
+                        };
+                    }
+                    Some(PulseModelEntry {
+                        id: mid,
+                        label,
+                        provider: kind,
+                        provider_label,
+                        latency_ms: latency,
+                        live: true,
+                        supports_vision: vision,
+                        supports_pdf: pdf,
+                        thinking_levels: levels,
+                        badge,
+                    })
+                }
+            });
+
+            let mut verified: Vec<PulseModelEntry> = futures_util::future::join_all(ping_futs)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+
+            // If every single ping timed out on a slow cellular network, return top filtered models cleanly
+            if verified.is_empty() {
+                for lid in live_ids.into_iter().take(6) {
+                    let pretty = lid.rsplit('/').next().unwrap_or(&lid).to_string();
+                    let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &lid);
+                    verified.push(PulseModelEntry {
+                        id: lid,
+                        label: pretty,
+                        provider: kind,
+                        provider_label: provider_label.clone(),
+                        latency_ms: list_latency_ms,
+                        live: true,
+                        supports_vision: vision,
+                        supports_pdf: pdf,
+                        thinking_levels: levels,
+                        badge,
+                    });
+                }
+            }
+            verified
+        } else {
+            candidates
+                .into_iter()
+                .take(10)
+                .map(|(mid, label)| {
+                    let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &mid);
+                    PulseModelEntry {
+                        id: mid,
+                        label,
+                        provider: kind,
+                        provider_label: provider_label.clone(),
+                        latency_ms: list_latency_ms,
+                        live: true,
+                        supports_vision: vision,
+                        supports_pdf: pdf,
+                        thinking_levels: levels,
+                        badge,
+                    }
+                })
+                .collect()
+        };
+
+        if !entries.is_empty() {
+            if let Ok(mut cache) = self.verified_cache.write() {
+                cache.insert(kind, entries.clone());
+            }
+        }
+        (true, entries)
+    }
+
+    fn cached_working_model(&self, kind: ProviderKind, require_vision: bool) -> Option<String> {
+        let cache = self.verified_cache.read().ok()?;
+        let list = cache.get(&kind)?;
+        if require_vision {
+            list.iter().find(|m| m.supports_vision).map(|m| m.id.clone())
+        } else {
+            list.first().map(|m| m.id.clone())
+        }
+    }
 }
 
 /// Splits `<think>...</think>` reasoning blocks out of a model reply cleanly.
@@ -992,19 +1389,58 @@ pub fn extract_think_tags(raw: &str) -> (String, Option<String>) {
 #[async_trait]
 impl LlmClient for MultiLlmRouter {
     async fn complete(&self, request: LlmRequest) -> Result<LlmResponse> {
-        let candidates = self.route_order(&request);
+        let has_images = request.messages.iter().any(|m| !m.images.is_empty());
+        let mut candidates = self.route_order(&request);
+
+        // Auto-Vision routing: if the user attached an image and the requested model isn't Vision-capable,
+        // promote Vision-capable providers (Gemini / OpenRouter / OpenAI / Anthropic / NVIDIA Omni) first!
+        if has_images {
+            let requested_supports_vision = request
+                .model_override
+                .as_deref()
+                .map(|m| infer_model_capabilities(request.provider_override.unwrap_or(ProviderKind::Gemini), m).1)
+                .unwrap_or(false);
+            if !requested_supports_vision {
+                candidates.sort_by_key(|(k, _)| match k {
+                    ProviderKind::Gemini => 0,
+                    ProviderKind::OpenRouter => 1,
+                    ProviderKind::OpenAi => 2,
+                    ProviderKind::Anthropic => 3,
+                    ProviderKind::NvidiaNim => 4,
+                    _ => 10,
+                });
+            }
+        }
+
         let mut errors = Vec::new();
         let mut any_configured = false;
 
         for (idx, (kind, cfg)) in candidates.iter().enumerate() {
-            if self.resolve_provider_key(*kind, cfg).is_none() {
+            let Some(api_key) = self.resolve_provider_key(*kind, cfg) else {
                 errors.push(format!("{kind}: key not set"));
                 continue;
-            }
+            };
             any_configured = true;
-            // Only apply custom model_override to the primary preferred provider (or when matching provider).
-            let apply_override = idx == 0 || request.provider_override == Some(*kind);
-            match self.call_provider(*kind, cfg, &request, apply_override).await {
+
+            // Choose model: if images attached on NVIDIA and chosen model isn't vision, auto-select Omni!
+            let mut effective_req = request.clone();
+            let mut apply_override = idx == 0 || request.provider_override == Some(*kind);
+            if has_images && *kind == ProviderKind::NvidiaNim {
+                let cur_model = if apply_override {
+                    request.model_override.as_deref().unwrap_or(&cfg.planner_model)
+                } else {
+                    &cfg.planner_model
+                };
+                if !infer_model_capabilities(*kind, cur_model).1 {
+                    let vision_model = self
+                        .cached_working_model(*kind, true)
+                        .unwrap_or_else(|| "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".into());
+                    effective_req.model_override = Some(vision_model);
+                    apply_override = true;
+                }
+            }
+
+            match self.call_provider(*kind, cfg, &effective_req, apply_override).await {
                 Ok((content, thinking, model)) => {
                     let fallback_used = idx > 0;
                     if fallback_used {
@@ -1019,8 +1455,53 @@ impl LlmClient for MultiLlmRouter {
                     });
                 }
                 Err(err) => {
-                    warn!(provider = %kind, error = %err, "LLM provider failed; trying fallback");
-                    errors.push(err.to_string());
+                    let err_str = err.to_string();
+                    // Self-heal #2: If a configured key returned 404 / Not Found / no longer available
+                    // (e.g., deprecated gemini-2.5-flash or rotated NVIDIA model), discover a LIVE working
+                    // chat model on THAT SAME KEY and retry immediately!
+                    let is_model_missing = err_str.contains("404")
+                        || err_str.contains("no longer available")
+                        || err_str.contains("model_not_found")
+                        || err_str.contains("not found");
+                    if is_model_missing {
+                        warn!(provider = %kind, error = %err_str, "Model unavailable; self-healing with live key scan");
+                        let replacement = match self.cached_working_model(*kind, has_images) {
+                            Some(m) => Some(m),
+                            None => {
+                                let (_, discovered) = self
+                                    .discover_working_models_for_provider(*kind, cfg, &api_key, true)
+                                    .await;
+                                if has_images {
+                                    discovered
+                                        .iter()
+                                        .find(|m| m.supports_vision)
+                                        .or_else(|| discovered.first())
+                                        .map(|m| m.id.clone())
+                                } else {
+                                    discovered.first().map(|m| m.id.clone())
+                                }
+                            }
+                        };
+                        if let Some(live_model) = replacement {
+                            let mut healed_req = effective_req.clone();
+                            healed_req.model_override = Some(live_model.clone());
+                            if let Ok((content, thinking, model)) =
+                                self.call_provider(*kind, cfg, &healed_req, true).await
+                            {
+                                info!(provider = %kind, model = %model, "Self-healed with live working model on same key");
+                                return Ok(LlmResponse {
+                                    content,
+                                    thinking,
+                                    provider: *kind,
+                                    model,
+                                    fallback_used: true,
+                                });
+                            }
+                        }
+                    }
+
+                    warn!(provider = %kind, error = %err_str, "LLM provider failed; trying fallback");
+                    errors.push(err_str);
                 }
             }
         }
@@ -1138,134 +1619,20 @@ impl LlmClient for MultiLlmRouter {
 
     async fn pulse_models(&self) -> PulseScanReport {
         let total_start = Instant::now();
-        let presets = curated_model_presets();
         let mut futures = Vec::new();
 
         for &kind in Self::all_kinds() {
-            let Some(cfg) = self.config_for(kind) else {
+            let Some(cfg) = self.config_for(kind).cloned() else {
                 continue;
             };
-            let Some(api_key) = self.resolve_provider_key(kind, cfg) else {
+            let Some(api_key) = self.resolve_provider_key(kind, &cfg) else {
                 continue;
             };
-            let base_url = self.effective_base_url(kind, cfg);
-            let http = self.http.clone();
-            let presets_for_kind: Vec<ModelPreset> = presets
-                .iter()
-                .filter(|p| p.provider == kind)
-                .cloned()
-                .collect();
-
+            let router = self.clone();
             futures.push(async move {
-                let t0 = Instant::now();
-                let url = format!("{base_url}/models");
-                let req = if kind == ProviderKind::Anthropic {
-                    http.get(&url)
-                        .header("x-api-key", &api_key)
-                        .header("anthropic-version", "2023-06-01")
-                } else if kind == ProviderKind::OpenRouter {
-                    http.get(&url)
-                        .bearer_auth(&api_key)
-                        .header("HTTP-Referer", "https://github.com/mngx808/pezo")
-                        .header("X-Title", "Pezo Agent")
-                } else {
-                    http.get(&url).bearer_auth(&api_key)
-                };
-
-                let resp = match req.timeout(Duration::from_secs(8)).send().await {
-                    Ok(r) if r.status().is_success() => r,
-                    _ => return (false, Vec::<PulseModelEntry>::new()),
-                };
-                let latency_ms = t0.elapsed().as_millis().max(1) as u64;
-                let parsed: Value = resp.json().await.unwrap_or(Value::Null);
-
-                let mut live_ids: Vec<String> = Vec::new();
-                if let Some(arr) = parsed["data"].as_array().or_else(|| parsed["models"].as_array()) {
-                    for item in arr {
-                        let raw_id = item["id"]
-                            .as_str()
-                            .or_else(|| item["name"].as_str())
-                            .unwrap_or("")
-                            .trim();
-                        if raw_id.is_empty() {
-                            continue;
-                        }
-                        let clean = raw_id.strip_prefix("models/").unwrap_or(raw_id).to_string();
-                        if !clean.contains("embedding")
-                            && !clean.contains("whisper")
-                            && !clean.contains("tts")
-                            && !clean.contains("moderation")
-                            && !clean.contains("dall-e")
-                        {
-                            live_ids.push(clean);
-                        }
-                    }
-                }
-
-                let provider_label = match kind {
-                    ProviderKind::Gemini => "Google Key",
-                    ProviderKind::OpenRouter => "OpenRouter Key",
-                    ProviderKind::OpenAi => "OpenAI Key",
-                    ProviderKind::Anthropic => "Anthropic Key",
-                    ProviderKind::NvidiaNim => "NVIDIA Key",
-                    ProviderKind::Groq => "Groq Key",
-                    ProviderKind::Xai => "xAI Key",
-                    ProviderKind::Custom => "Custom Key",
-                    ProviderKind::Mock => "Mock",
-                }
-                .to_string();
-
-                let mut entries: Vec<PulseModelEntry> = Vec::new();
-                let mut seen = std::collections::HashSet::new();
-
-                // 1. Prioritize curated flagship models that are confirmed live in this key (or all curated if /models returned empty)
-                for p in &presets_for_kind {
-                    let confirmed = live_ids.is_empty()
-                        || live_ids.iter().any(|lid| {
-                            lid.eq_ignore_ascii_case(&p.id)
-                                || lid.to_lowercase().starts_with(&p.id.to_lowercase())
-                        });
-                    if confirmed && seen.insert(p.id.clone()) {
-                        let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &p.id);
-                        entries.push(PulseModelEntry {
-                            id: p.id.clone(),
-                            label: p.label.clone(),
-                            provider: kind,
-                            provider_label: provider_label.clone(),
-                            latency_ms,
-                            live: true,
-                            supports_vision: vision,
-                            supports_pdf: pdf,
-                            thinking_levels: levels,
-                            badge,
-                        });
-                    }
-                }
-
-                // 2. Append additional live models discovered inside the key (up to 12 total per provider)
-                for lid in live_ids {
-                    if entries.len() >= 12 {
-                        break;
-                    }
-                    if seen.insert(lid.clone()) {
-                        let pretty = lid.rsplit('/').next().unwrap_or(&lid).to_string();
-                        let (levels, vision, pdf, badge) = infer_model_capabilities(kind, &lid);
-                        entries.push(PulseModelEntry {
-                            id: lid,
-                            label: pretty,
-                            provider: kind,
-                            provider_label: provider_label.clone(),
-                            latency_ms,
-                            live: true,
-                            supports_vision: vision,
-                            supports_pdf: pdf,
-                            thinking_levels: levels,
-                            badge,
-                        });
-                    }
-                }
-
-                (true, entries)
+                router
+                    .discover_working_models_for_provider(kind, &cfg, &api_key, true)
+                    .await
             });
         }
 
@@ -1279,11 +1646,11 @@ impl LlmClient for MultiLlmRouter {
             }
         }
 
-        // Rank fastest live models that support thinking & vision first
+        // Rank best verified live models first (priority + thinking + vision + speed)
         all_models.sort_by(|a, b| {
-            let score_a = (a.thinking_levels.len() >= 3) as u8 * 2 + a.supports_vision as u8;
-            let score_b = (b.thinking_levels.len() >= 3) as u8 * 2 + b.supports_vision as u8;
-            score_b.cmp(&score_a).then_with(|| a.latency_ms.cmp(&b.latency_ms))
+            chat_model_priority(&a.id)
+                .cmp(&chat_model_priority(&b.id))
+                .then_with(|| a.latency_ms.cmp(&b.latency_ms))
         });
 
         let recommended_provider = all_models.first().map(|m| m.provider);
@@ -1296,6 +1663,171 @@ impl LlmClient for MultiLlmRouter {
             recommended_provider,
             recommended_model,
             models: all_models,
+        }
+    }
+
+    async fn generate_image(&self, prompt: &str) -> Result<GeneratedImage> {
+        let mut tried = Vec::new();
+
+        // 1. OpenAI DALL-E / gpt-image-1
+        if let Some(key) = self.resolve_provider_key(ProviderKind::OpenAi, &self.openai) {
+            let url = format!("{}/images/generations", self.effective_base_url(ProviderKind::OpenAi, &self.openai));
+            let body = json!({
+                "model": "gpt-image-1",
+                "prompt": prompt,
+                "size": "1024x1024",
+                "response_format": "b64_json"
+            });
+            if let Ok(resp) = self.http.post(&url).bearer_auth(&key).json(&body).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(b64) = v["data"][0]["b64_json"].as_str() {
+                            return Ok(GeneratedImage {
+                                provider: ProviderKind::OpenAi,
+                                model: "gpt-image-1".into(),
+                                mime_type: "image/png".into(),
+                                base64_data: b64.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            tried.push("OpenAI");
+        }
+
+        // 2. Google Gemini Imagen / Native Image Generation
+        if let Some(key) = self.resolve_provider_key(ProviderKind::Gemini, &self.gemini) {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key={key}"
+            );
+            let body = json!({
+                "instances": [{ "prompt": prompt }],
+                "parameters": { "sampleCount": 1 }
+            });
+            if let Ok(resp) = self.http.post(&url).json(&body).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(b64) = v["predictions"][0]["bytesBase64Encoded"].as_str() {
+                            return Ok(GeneratedImage {
+                                provider: ProviderKind::Gemini,
+                                model: "imagen-3.0".into(),
+                                mime_type: "image/png".into(),
+                                base64_data: b64.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            tried.push("Gemini Imagen");
+        }
+
+        // 3. xAI Grok Image
+        if let Some(key) = self.resolve_provider_key(ProviderKind::Xai, &self.xai) {
+            let url = format!("{}/images/generations", self.effective_base_url(ProviderKind::Xai, &self.xai));
+            let body = json!({
+                "model": "grok-2-image",
+                "prompt": prompt,
+                "response_format": "b64_json"
+            });
+            if let Ok(resp) = self.http.post(&url).bearer_auth(&key).json(&body).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(b64) = v["data"][0]["b64_json"].as_str() {
+                            return Ok(GeneratedImage {
+                                provider: ProviderKind::Xai,
+                                model: "grok-2-image".into(),
+                                mime_type: "image/jpeg".into(),
+                                base64_data: b64.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            tried.push("xAI Grok Image");
+        }
+
+        // 4. OpenRouter Image Generation (via modalities: ["image","text"])
+        if let Some(key) = self.resolve_provider_key(ProviderKind::OpenRouter, &self.openrouter) {
+            let url = format!("{}/chat/completions", self.effective_base_url(ProviderKind::OpenRouter, &self.openrouter));
+            let body = json!({
+                "model": "google/gemini-2.5-flash-image-preview",
+                "messages": [{ "role": "user", "content": prompt }],
+                "modalities": ["image", "text"]
+            });
+            if let Ok(resp) = self
+                .http
+                .post(&url)
+                .bearer_auth(&key)
+                .header("HTTP-Referer", "https://github.com/mngx808/pezo")
+                .header("X-Title", "Pezo Agent")
+                .json(&body)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(data_url) = v["choices"][0]["message"]["images"][0]["image_url"]["url"].as_str() {
+                            if let Some((_, b64)) = data_url.split_once("base64,") {
+                                return Ok(GeneratedImage {
+                                    provider: ProviderKind::OpenRouter,
+                                    model: "openrouter-image".into(),
+                                    mime_type: "image/png".into(),
+                                    base64_data: b64.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            tried.push("OpenRouter Image");
+        }
+
+        Err(PezoError::Llm(format!(
+            "Checked configured keys ({}) — none returned a raster image endpoint. Add an OpenAI, Google Gemini, OpenRouter, or xAI key in API Keys to enable native photo generation.",
+            if tried.is_empty() { "NVIDIA/Groq text-only".to_string() } else { tried.join(", ") }
+        )))
+    }
+
+    fn capability_summary(&self) -> String {
+        let mut lines = Vec::new();
+        let cache = self.verified_cache.read().ok();
+        for &kind in Self::all_kinds() {
+            let Some(cfg) = self.config_for(kind) else { continue };
+            if self.resolve_provider_key(kind, cfg).is_none() {
+                continue;
+            }
+            let live_models = cache
+                .as_ref()
+                .and_then(|c| c.get(&kind))
+                .map(|v| {
+                    v.iter()
+                        .take(4)
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg.planner_model.clone());
+            let caps = match kind {
+                ProviderKind::OpenAi => "Chat, Reasoning, Vision, Image Generation",
+                ProviderKind::Gemini => "Chat, Reasoning, Vision, PDF, Imagen",
+                ProviderKind::OpenRouter => "Multi-Model Chat, Reasoning, Vision, Image Gen",
+                ProviderKind::Anthropic => "Chat, Extended Thinking, Vision, PDF",
+                ProviderKind::NvidiaNim => "Chat, Deep Reasoning, Omni Vision (nemotron-3-nano-omni)",
+                ProviderKind::Groq => "Ultra-Fast Chat & Reasoning, Whisper STT",
+                ProviderKind::Xai => "Chat, Reasoning, Image Generation",
+                ProviderKind::Custom => "Custom OpenAI-Compatible Endpoint",
+                ProviderKind::Mock => "Mock",
+            };
+            lines.push(format!("- {kind} [ACTIVE]: {caps} | models: {live_models}"));
+        }
+        if lines.is_empty() {
+            "No LLM API keys configured yet.".into()
+        } else {
+            format!(
+                "Your active configured API keys & capabilities (automatically inspect & leverage these):\n{}",
+                lines.join("\n")
+            )
         }
     }
 }

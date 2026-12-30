@@ -184,61 +184,61 @@ class UiVisualQaTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
         val activity = controller.get()
 
-        activity.binding.tvStatus.text = "● Live v0.5.0 • 3 Live Keys • Pulse Ready"
+        activity.binding.tvStatus.text = "● v0.6.0 • NVIDIA • 14 nodes"
         activity.binding.risingModelPopover.visibility = View.VISIBLE
         val samplePulse = PulseScanReport(
-            liveProviders = 3,
+            liveProviders = 2,
             totalModels = 4,
-            scanMs = 142,
-            recommendedProvider = "gemini",
-            recommendedModel = "gemini-2.5-flash",
+            scanMs = 420,
+            recommendedProvider = "nvidia_nim",
+            recommendedModel = "qwen/qwen4-35b-a3b",
             models = listOf(
                 PulseModelItem(
-                    id = "gemini-2.5-flash",
-                    label = "Gemini 2.5 Flash",
-                    provider = "gemini",
-                    providerLabel = "Gemini",
-                    latencyMs = 112,
-                    live = true,
-                    supportsVision = true,
-                    supportsPdf = true,
-                    thinkingLevels = listOf("off", "low", "medium", "high"),
-                    badge = "Fast + Vision",
-                ),
-                PulseModelItem(
-                    id = "anthropic/claude-sonnet-4",
-                    label = "Claude Sonnet 4",
-                    provider = "openrouter",
-                    providerLabel = "OpenRouter",
-                    latencyMs = 164,
-                    live = true,
-                    supportsVision = true,
-                    supportsPdf = true,
-                    thinkingLevels = listOf("off", "low", "medium", "high"),
-                    badge = "Coding",
-                ),
-                PulseModelItem(
-                    id = "moonshotai/kimi-k2-thinking",
-                    label = "Kimi K2 Thinking",
-                    provider = "nvidia",
-                    providerLabel = "NVIDIA NIM",
-                    latencyMs = 195,
+                    id = "qwen/qwen4-35b-a3b",
+                    label = "Qwen4 35B",
+                    provider = "nvidia_nim",
+                    providerLabel = "NVIDIA Key",
+                    latencyMs = 487,
                     live = true,
                     supportsVision = false,
                     supportsPdf = false,
-                    thinkingLevels = listOf("low", "medium", "high"),
-                    badge = "Deep Reason",
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
+                    badge = "Arabic • Think",
                 ),
                 PulseModelItem(
-                    id = "llama-3.3-70b-versatile",
-                    label = "Llama 3.3 70B",
+                    id = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                    label = "Nemotron 3 Omni",
+                    provider = "nvidia_nim",
+                    providerLabel = "NVIDIA Key",
+                    latencyMs = 725,
+                    live = true,
+                    supportsVision = true,
+                    supportsPdf = true,
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
+                    badge = "Vision • Think",
+                ),
+                PulseModelItem(
+                    id = "nvidia/nemotron-3-ultra-550b-a55b",
+                    label = "Nemotron 3 Ultra 550B",
+                    provider = "nvidia_nim",
+                    providerLabel = "NVIDIA Key",
+                    latencyMs = 796,
+                    live = true,
+                    supportsVision = false,
+                    supportsPdf = false,
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
+                    badge = "Flagship",
+                ),
+                PulseModelItem(
+                    id = "openai/gpt-oss-120b",
+                    label = "GPT-OSS 120B",
                     provider = "groq",
-                    providerLabel = "Groq",
-                    latencyMs = 68,
+                    providerLabel = "Groq Key",
+                    latencyMs = 134,
                     live = true,
                     supportsVision = false,
                     supportsPdf = false,
-                    thinkingLevels = listOf("off"),
+                    thinkingLevels = listOf("off", "low", "medium", "high"),
                     badge = "Ultra Fast",
                 ),
             ),
@@ -253,6 +253,15 @@ class UiVisualQaTest {
         assertTrue("Rising popover must sit above composer pills! popoverBottom=${popoverBounds[3]} pillTop=${composerBounds[1]}", popoverBounds[3] <= composerBounds[1] + 8)
 
         renderWithSystemBars(root, "02_rising_model_pulse.png")
+
+        // Also render and verify the exact Arabic RTL layout direction!
+        root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(SCREEN_W, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(SCREEN_H, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, SCREEN_W, SCREEN_H)
+        renderWithSystemBars(root, "07_rtl_arabic_pulse.png")
     }
 
     @Test
@@ -267,7 +276,7 @@ class UiVisualQaTest {
                 ChatSessionItem("s3", "تطوير تصميم Canva MCP", "creative", false, false, "2026-12-29"),
             ),
             archived = listOf(
-                ChatSessionItem("a1", "أرشيف مشروع Pezo v0.4", "chat", false, true, "2026-12-20"),
+                ChatSessionItem("a1", "أرشيف مشروع Pezo v0.5", "chat", false, true, "2026-12-20"),
                 ChatSessionItem("a2", "ملخص محاضرات الذكاء الاصطناعي", "study", false, true, "2026-12-18"),
             ),
         )
@@ -291,11 +300,11 @@ class UiVisualQaTest {
 
         val nodes = listOf(
             MemoryNodeItem("n1", "preference", "Egyptian Arabic", "User prefers concise Egyptian Arabic with bullet points.", listOf("lang"), 2.2, 9, "2026-12-30"),
-            MemoryNodeItem("n2", "goal", "Pezo v0.5 Agent", "Standalone ARM64 Rust + Native Android Obsidian UI.", listOf("project"), 2.0, 6, "2026-12-30"),
+            MemoryNodeItem("n2", "goal", "10-Step Loop", "Continuous autonomous loop with deliverables & self-learning.", listOf("loop"), 2.0, 6, "2026-12-30"),
             MemoryNodeItem("n3", "skill", "PDF & Vision", "Extract structured data from PDFs and screenshots.", listOf("tools"), 1.7, 4, "2026-12-30"),
-            MemoryNodeItem("n4", "fact", "1,050+ MCP Hub", "Public GitHub Pages directory with brand logos.", listOf("mcp"), 1.6, 3, "2026-12-30"),
+            MemoryNodeItem("n4", "fact", "In-App MCPs", "Popular MCPs first + 1,050 searchable right inside Pezo.", listOf("mcp"), 1.6, 3, "2026-12-30"),
             MemoryNodeItem("n5", "learning", "Safety Gate", "Require approval before destructive actions.", listOf("safety"), 1.9, 5, "2026-12-30"),
-            MemoryNodeItem("n6", "fact", "Live Pulse", "Probe live models inside API keys & dynamic difficulty.", listOf("llm"), 1.8, 4, "2026-12-30"),
+            MemoryNodeItem("n6", "fact", "Live Pulse", "Verified working chat models & auto Vision/Image routing.", listOf("llm"), 1.8, 4, "2026-12-30"),
         )
         val synapses = listOf(
             SynapseItem("sy1", "n1", "n2", "shapes", 0.95),
@@ -333,15 +342,15 @@ class UiVisualQaTest {
         val controller = Robolectric.buildActivity(McpSettingsActivity::class.java).create().start().visible()
         val activity = controller.get()
 
-        activity.binding.tvCatalogSummary.text = "1,050 open-source MCPs • Showing 1,050 • 2 enabled"
+        activity.binding.tvCatalogSummary.text = "Popular MCPs first • 1,050 in-app MCPs • 2 enabled"
         activity.adapter.submitList(
             listOf(
-                McpServerItem("canva", "Canva", "Create presentations, social posts, banners, and brand assets via Canva's official remote MCP.", "streamable_http", "design", "design", "#00C4CC", "OAuth", null, true, true),
                 McpServerItem("github", "GitHub", "Inspect repositories, issues, pull requests, diffs, and GitHub Actions workflows.", "stdio", "developer", "code", "#7C6AFF", "Needs Token", null, true, true),
+                McpServerItem("canva", "Canva", "Create presentations, social posts, banners, and brand assets via Canva's official remote MCP.", "streamable_http", "design", "design", "#00C4CC", "OAuth", null, true, true),
                 McpServerItem("google-drive", "Google Drive", "Search, read, organize, and export files across Google Drive, Docs, and Sheets.", "stdio", "storage", "storage", "#2DD4BF", "OAuth", null, false, false),
-                McpServerItem("obscura-web", "Obscura Web Reader", "Fetch web pages cleanly as Markdown using Obscura headless reader.", "stdio", "web", "web", "#38BDF8", "No Auth", null, false, false),
-                McpServerItem("notion", "Notion", "Query databases, update pages, and manage team docs via Notion MCP.", "streamable_http", "productivity", "productivity", "#F5B841", "OAuth", null, false, false),
+                McpServerItem("filesystem", "Filesystem (Sandboxed)", "Read, write, and search files safely inside Pezo's isolated workspace.", "stdio", "storage", "storage", "#F5B841", "No Auth", null, false, false),
                 McpServerItem("telegram", "Telegram Bot", "Send task notifications, Safety Gate approval prompts, and chat digests.", "stdio", "communication", "chat", "#229ED9", "Needs Token", null, false, false),
+                McpServerItem("youtube", "YouTube", "Extract transcripts, search videos, summarize channels, and inspect metadata.", "stdio", "media", "media", "#EF4444", "No Auth", null, false, false),
             ),
         )
 
@@ -351,6 +360,15 @@ class UiVisualQaTest {
         assertTrue("MCP RecyclerView bottom padding missing nav bar inset!", activity.binding.rvMcpCatalog.paddingBottom >= NAV_BAR_H)
 
         renderWithSystemBars(root, "05_mcp_store.png")
+
+        // Also render and verify in Arabic RTL so toolbar title NEVER truncates to "MCP St..."!
+        root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(SCREEN_W, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(SCREEN_H, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, SCREEN_W, SCREEN_H)
+        renderWithSystemBars(root, "08_rtl_arabic_mcp_store.png")
     }
 
     @Test

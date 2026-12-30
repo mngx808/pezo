@@ -35,7 +35,7 @@ class SecureKeyStore(private val context: Context) {
         const val DEFAULT_BASE_URL = "http://127.0.0.1:7420"
         const val DEFAULT_VOICE = "ar-EG-SalmaNeural"
         const val DEFAULT_PROVIDER = "gemini"
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_THINKING = "medium"
 
         val API_KEY_NAMES = listOf(
@@ -205,14 +205,25 @@ class SecureKeyStore(private val context: Context) {
         writeSecureString("PEZO_SELECTED_MODE", mode.trim().ifEmpty { "chat" })
     }
 
+    fun getActiveSessionId(): String? =
+        readSecureString("PEZO_ACTIVE_SESSION_ID")?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setActiveSessionId(sessionId: String?) {
+        if (sessionId.isNullOrBlank()) {
+            prefs.edit().remove("PEZO_ACTIVE_SESSION_ID").apply()
+        } else {
+            writeSecureString("PEZO_ACTIVE_SESSION_ID", sessionId.trim())
+        }
+    }
+
     fun getMcpRegistryUrl(): String =
         readSecureString("PEZO_MCP_REGISTRY_URL")?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: "https://mngx808.github.io/pezo/registry/mcp_catalog.json"
+            ?: "https://raw.githubusercontent.com/mngx808/pezo/main/registry/mcp_catalog.json"
 
     fun setMcpRegistryUrl(url: String) {
         writeSecureString(
             "PEZO_MCP_REGISTRY_URL",
-            url.trim().ifEmpty { "https://mngx808.github.io/pezo/registry/mcp_catalog.json" },
+            url.trim().ifEmpty { "https://raw.githubusercontent.com/mngx808/pezo/main/registry/mcp_catalog.json" },
         )
     }
 

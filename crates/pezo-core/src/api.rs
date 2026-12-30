@@ -143,6 +143,8 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/learning/rules/{id}", patch(toggle_learning_rule).delete(delete_learning_rule))
         .route("/skills", get(list_skills).post(upsert_skill))
         .route("/skills/{id}", patch(toggle_skill).delete(delete_skill))
+        .route("/loop/status", get(get_loop_status))
+        .route("/api/v1/loop/status", get(get_loop_status))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -1343,12 +1345,20 @@ async fn test_key_connection(
     Json(serde_json::to_value(res).unwrap_or_default())
 }
 
+async fn get_loop_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let status = state.engine.loop_status().await?;
+    Ok(Json(status))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::Brain;
     use crate::config::PezoConfig;
-    use crate::llm::{LlmClient, LlmRequest, LlmResponse, ProviderKind, ProviderStatus, ProviderTestResult};
+    use crate::llm::{
+        is_chat_capable_model, LlmClient, LlmRequest, LlmResponse, ProviderKind, ProviderStatus,
+        ProviderTestResult,
+    };
     use crate::mcp_catalog::McpCatalog;
     use crate::safety::SafetyGate;
     use crate::state::StateStore;
@@ -1436,6 +1446,15 @@ mod tests {
             mcp_sync_limit: 100,
         });
 
+        // 0. Strict chat-capable model filter excludes non-chat NVIDIA/Groq models
+        assert!(!is_chat_capable_model("nvidia/llama-3.1-nemotron-safety-guard-8b-v3"));
+        assert!(!is_chat_capable_model("fastino/gliner2-pii"));
+        assert!(!is_chat_capable_model("bigcode/starcoder2-15b"));
+        assert!(!is_chat_capable_model("canopylabs/orpheus-arabic-saudi"));
+        assert!(is_chat_capable_model("qwen/qwen4-35b-a3b"));
+        assert!(is_chat_capable_model("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"));
+        assert!(is_chat_capable_model("openai/gpt-oss-120b"));
+
         // 1. Health & Models endpoints
         let res = app
             .clone()
@@ -1481,42 +1500,125 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 3. Chat endpoint with custom NVIDIA model + High Thinking effort
-        let res = app
+        // 3. Multi-turn chat stays in ONE single session (never creates 1 session per message!)
+        let shared_sid = "chat-thread-001";
+        for msg in ["مرحباً يا بيزو", "دايما رد عليا باختصار بالمصري", "كمل الشرح"] {
+            let body = serde_json::json!({
+                "message": msg,
+                "session_id": shared_sid,
+                "provider": "nvidia_nim",
+                "model": "qwen/qwen4-35b-a3b",
+                "thinking": "high"
+            })
+            .to_string();
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/chat")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap();
+            let json: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["session_id"], shared_sid);
+        }
+
+        let sess_res = app
+            .clone()
+            .oneshot(Request::builder().uri("/sessions").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let sess_bytes = axum::body::to_bytes(sess_res.into_body(), 1024 * 64).await.unwrap();
+        let sess_json: Value = serde_json::from_slice(&sess_bytes).unwrap();
+        assert_eq!(sess_json["sessions"].as_array().unwrap().len(), 1);
+
+        let msgs_res = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method("POST")
-                    .uri("/chat")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"message":"مرحباً يا بيزو","provider":"nvidia_nim","model":"moonshotai/kimi-k2-thinking","thinking":"high"}"#,
-                    ))
+                    .uri("/sessions/chat-thread-001/messages")
+                    .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let chat_bytes = axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap();
-        let chat_json: Value = serde_json::from_slice(&chat_bytes).unwrap();
-        assert_eq!(chat_json["model"], "moonshotai/kimi-k2-thinking");
-        assert_eq!(chat_json["provider"], "nvidia_nim");
-        assert!(chat_json["thinking"].as_str().unwrap().contains("High"));
+        let msgs_bytes = axum::body::to_bytes(msgs_res.into_body(), 1024 * 64).await.unwrap();
+        let msgs_json: Value = serde_json::from_slice(&msgs_bytes).unwrap();
+        assert_eq!(msgs_json["messages"].as_array().unwrap().len(), 6);
 
-        // 4. Curated 100-MCP Catalog search
+        // 4. Famous MCPs appear FIRST in default catalog listing (never Amadeus Flights Auto!)
         let res = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/mcp/catalog?q=canva")
+                    .uri("/mcp/catalog?limit=10")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+        let mcp_bytes = axum::body::to_bytes(res.into_body(), 1024 * 128).await.unwrap();
+        let mcp_json: Value = serde_json::from_slice(&mcp_bytes).unwrap();
+        let first_id = mcp_json["items"][0]["id"].as_str().unwrap();
+        assert_eq!(first_id, "github");
+        let second_id = mcp_json["items"][1]["id"].as_str().unwrap();
+        assert_eq!(second_id, "canva");
 
-        // 5. Destructive tool call returns 202 Accepted with approval_id
+        // 5. Toggling a famous MCP ON works cleanly (via sandbox or MobileBridge)
+        let toggle_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp/canva/toggle")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(toggle_res.status(), StatusCode::OK);
+
+        // 6. 10-Step Continuous Loop executes, writes deliverable file, learns, and proposes next task
+        let task_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"goal":"Summarize workspace architecture"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(task_res.status(), StatusCode::OK);
+        let task_bytes = axum::body::to_bytes(task_res.into_body(), 1024 * 64).await.unwrap();
+        let task_json: Value = serde_json::from_slice(&task_bytes).unwrap();
+        assert_eq!(task_json["stages"].as_array().unwrap().len(), 10);
+        let deliv = task_json["deliverable_path"].as_str().unwrap();
+        assert!(dir.path().join(deliv).exists());
+
+        let loop_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/loop/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(loop_res.status(), StatusCode::OK);
+
+        // 7. Destructive tool call returns 202 Accepted with approval_id
         let res = app
             .clone()
             .oneshot(

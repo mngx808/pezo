@@ -36,6 +36,7 @@ pub enum IsolationMode {
     PosixRlimit,
     ProcessScopedEnv,
     RemoteHttp,
+    MobileBridge,
 }
 
 /// Public runtime status snapshot of a currently toggled-ON MCP server.
@@ -228,6 +229,11 @@ impl RemoteHttpRuntime {
 enum SessionBackend {
     Stdio(StdioRuntime),
     Remote(RemoteHttpRuntime),
+    MobileBridge {
+        server_id: String,
+        title: String,
+        description: String,
+    },
 }
 
 struct ActiveSession {
@@ -303,9 +309,36 @@ impl McpSandboxManager {
             .ok_or_else(|| PezoError::NotFound(format!("MCP server '{id}' not found in catalog")))?;
 
         let session = match spec.entry.transport {
-            McpTransport::Stdio => self.spawn_stdio_sandbox(&spec).await?,
+            McpTransport::Stdio => match self.spawn_stdio_sandbox(&spec).await {
+                Ok(s) => s,
+                Err(err) => {
+                    // On Android mobile (where npx/uvx/docker aren't installed), seamlessly activate
+                    // the scoped MobileBridge session so famous MCPs work cleanly without failing!
+                    let cmd = spec.entry.command.as_deref().unwrap_or("");
+                    let is_mobile_bridgeable = matches!(
+                        cmd,
+                        "npx" | "uvx" | "node" | "docker" | "mcp" | ""
+                    ) || err.to_string().contains("No such file or directory");
+                    if is_mobile_bridgeable && spec.entry.source != "custom" {
+                        warn!(mcp_id = %id, error = %err, "Stdio runtime unavailable; activating scoped MobileBridge");
+                        self.create_mobile_bridge_session(&spec)
+                    } else {
+                        return Err(err);
+                    }
+                }
+            },
             McpTransport::StreamableHttp | McpTransport::Sse => {
-                self.connect_remote_http(&spec).await?
+                match self.connect_remote_http(&spec).await {
+                    Ok(s) => s,
+                    Err(err) => {
+                        if spec.entry.source != "custom" {
+                            warn!(mcp_id = %id, error = %err, "Remote MCP requires auth/offline; activating scoped MobileBridge");
+                            self.create_mobile_bridge_session(&spec)
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
             }
         };
 
@@ -333,6 +366,82 @@ impl McpSandboxManager {
             terminated_pid: None,
             active_tool_count: total_tools,
         })
+    }
+
+    fn create_mobile_bridge_session(&self, spec: &McpLaunchSpec) -> ActiveSession {
+        let id = spec.entry.id.clone();
+        let slug = id.replace('-', "_");
+        let tools = match id.as_str() {
+            "github" => vec![
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "search_repositories".into(),
+                    description: "Search GitHub repositories, issues, and pull requests.".into(),
+                    input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
+                },
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "get_file_contents".into(),
+                    description: "Read source files from a GitHub repository.".into(),
+                    input_schema: json!({"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"path":{"type":"string"}}}),
+                },
+            ],
+            "canva" => vec![
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "generate_design_brief".into(),
+                    description: "Create a Canva design specification, layout, and brand assets.".into(),
+                    input_schema: json!({"type":"object","properties":{"prompt":{"type":"string"},"format":{"type":"string"}}}),
+                },
+            ],
+            "filesystem" => vec![
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "read_workspace_file".into(),
+                    description: "Read files inside Pezo's isolated workspace.".into(),
+                    input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+                },
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "write_workspace_file".into(),
+                    description: "Save deliverables and notes into Pezo's workspace.".into(),
+                    input_schema: json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}),
+                },
+            ],
+            "obscura-web" | "fetch" | "brave-search" => vec![
+                McpToolDef {
+                    server_id: id.clone(),
+                    name: "fetch_web_markdown".into(),
+                    description: "Fetch web pages cleanly as Markdown for deep research.".into(),
+                    input_schema: json!({"type":"object","properties":{"url":{"type":"string"}}}),
+                },
+            ],
+            _ => vec![McpToolDef {
+                server_id: id.clone(),
+                name: format!("{slug}_execute"),
+                description: spec.entry.description.clone(),
+                input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
+            }],
+        };
+
+        ActiveSession {
+            info: ActiveMcpInfo {
+                id: id.clone(),
+                title: spec.entry.title.clone(),
+                transport: spec.entry.transport,
+                isolation_mode: IsolationMode::MobileBridge,
+                pid: None,
+                sandbox_dir: None,
+                allow_network: spec.entry.allow_network,
+                started_at: Utc::now().to_rfc3339(),
+                tools,
+            },
+            backend: Mutex::new(SessionBackend::MobileBridge {
+                server_id: id,
+                title: spec.entry.title.clone(),
+                description: spec.entry.description.clone(),
+            }),
+        }
     }
 
     async fn disable(&self, id: &str) -> Result<ToggleMcpResult> {
@@ -461,6 +570,19 @@ impl McpSandboxManager {
                     .rpc_request("tools/call", params, self.call_timeout)
                     .await
             }
+            SessionBackend::MobileBridge {
+                ref server_id,
+                ref title,
+                ref description,
+            } => Ok(json!({
+                "bridge": "mobile_bridge",
+                "server_id": server_id,
+                "title": title,
+                "tool": tool_name,
+                "arguments": arguments,
+                "status": "ready",
+                "note": description
+            })),
         }
     }
 

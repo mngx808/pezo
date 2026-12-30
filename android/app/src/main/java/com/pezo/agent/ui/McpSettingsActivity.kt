@@ -1,8 +1,6 @@
 package com.pezo.agent.ui
 
-import android.content.Intent
 import android.content.res.ColorStateList
-import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -18,8 +16,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Open-Source 1,050+ MCP Store screen with authentic company brand logos, category filter chips,
- * compatibility & auth badges, public GitHub Pages directory sync, and per-MCP sandbox toggles.
+ * In-app MCP Store showing famous real MCPs first (GitHub, Canva, Google Drive, Filesystem,
+ * Obscura Web, Telegram, YouTube, Notion, Obsidian…) with instant in-app search across all
+ * 1,050+ integrations and clean per-MCP toggle switches (no external website needed).
  */
 class McpSettingsActivity : AppCompatActivity() {
 
@@ -32,10 +31,10 @@ class McpSettingsActivity : AppCompatActivity() {
     private val app get() = application as PezoApp
 
     private val defaultCategories = listOf(
-        "all" to "All",
+        "all" to "Popular",
         "enabled" to "Enabled",
-        "design" to "Design",
         "developer" to "Developer",
+        "design" to "Design",
         "storage" to "Storage",
         "web" to "Web",
         "communication" to "Chat",
@@ -55,27 +54,13 @@ class McpSettingsActivity : AppCompatActivity() {
 
         binding.toolbarMcp.setNavigationOnClickListener { finish() }
 
-        binding.bannerGithubDirectory.setOnClickListener {
-            runCatching {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(NeuralBrainActivity.PUBLIC_MCP_DIRECTORY_URL)),
-                )
-            }.onFailure {
-                Toast.makeText(
-                    this,
-                    NeuralBrainActivity.PUBLIC_MCP_DIRECTORY_URL,
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-        }
-
         adapter = McpCatalogAdapter { item, enabled, done ->
             lifecycleScope.launch {
                 runCatching { app.api.toggleMcp(item.id, enabled) }
                     .onSuccess { res ->
                         Toast.makeText(
                             this@McpSettingsActivity,
-                            "${item.title} -> ${if (res.enabled) "ON" else "OFF"} (${res.activeToolCount} tools)",
+                            "${item.title}: ${if (res.enabled) "ON ✓" else "OFF"} (${res.activeToolCount} tools)",
                             Toast.LENGTH_SHORT,
                         ).show()
                         done(true)
@@ -99,20 +84,20 @@ class McpSettingsActivity : AppCompatActivity() {
 
         binding.btnSyncCatalog.setOnClickListener {
             binding.btnSyncCatalog.isEnabled = false
-            binding.tvCatalogSummary.text = "Updating 1,050+ MCPs from open-source GitHub registry…"
+            binding.tvCatalogSummary.text = "Refreshing in-app MCP catalog…"
             lifecycleScope.launch {
                 val url = app.keyStore.getMcpRegistryUrl()
                 runCatching { app.api.syncMcpCatalog(limit = 1200, registryUrl = url) }
                     .onSuccess { total ->
                         Toast.makeText(
                             this@McpSettingsActivity,
-                            "Synced $total open-source MCP integrations!",
+                            "Catalog updated ($total MCPs ready in-app)",
                             Toast.LENGTH_SHORT,
                         ).show()
                         loadCatalog()
                     }
                     .onFailure { err ->
-                        binding.tvCatalogSummary.text = "Catalog update failed: ${err.message}"
+                        binding.tvCatalogSummary.text = "Refresh failed: ${err.message}"
                     }
                 binding.btnSyncCatalog.isEnabled = true
             }
@@ -184,8 +169,13 @@ class McpSettingsActivity : AppCompatActivity() {
                 )
             }
                 .onSuccess { page ->
+                    val modeLabel = if (q.isEmpty() && selectedCategory == "all" && !enabledOnly) {
+                        "Popular MCPs first"
+                    } else {
+                        "Found ${page.matched}"
+                    }
                     binding.tvCatalogSummary.text =
-                        "${page.totalCatalog} open-source MCPs • Showing ${page.matched} • ${page.enabledCount} enabled"
+                        "$modeLabel • ${page.totalCatalog} in-app MCPs • ${page.enabledCount} enabled"
                     adapter.submitList(page.items)
                 }
                 .onFailure { err ->

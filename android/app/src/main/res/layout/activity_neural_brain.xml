@@ -295,7 +295,7 @@
                         android:orientation="vertical" />
                 </LinearLayout>
 
-                <!-- SECTION 4: Agent Settings Panel -->
+                <!-- SECTION 4: 10-Step Continuous Loop & Settings Panel -->
                 <LinearLayout
                     android:id="@+id/panelSettings"
                     android:layout_width="match_parent"
@@ -303,7 +303,7 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Open-Source MCP Registry URL -->
+                    <!-- 10-Step Continuous Autonomous Loop Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -315,63 +315,42 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Open-Source 1,050+ MCP Registry URL"
-                            android:textColor="@color/pezo_text_primary"
+                            android:text="10-Step Continuous Autonomous Loop"
+                            android:textColor="@color/pezo_accent"
                             android:textSize="14sp"
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/tvLoopStagesSummary"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="3dp"
-                            android:text="Public GitHub Pages registry synced by Pezo's MCP Directory."
+                            android:layout_marginTop="6dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="1. Scheduler &amp; Coordination → 2. Pezo Core\n3. Rust Neural Brain + Skills + MCP Recall\n4. Planning &amp; Research → 5. Sequential Execution\n6. Self-Review &amp; Auto-Fix (3-Retry Cap)\n7. Save Deliverables (outputs/) → 8. Self-Learn\n9. Notify (Telegram / App) → 10. Next Task → 1"
                             android:textColor="@color/pezo_text_secondary"
                             android:textSize="12sp" />
 
-                        <EditText
-                            android:id="@+id/etSettingsRegistryUrl"
-                            android:layout_width="match_parent"
-                            android:layout_height="44dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_key_input"
-                            android:inputType="textUri"
-                            android:paddingHorizontal="12dp"
-                            android:singleLine="true"
-                            android:textColor="@color/pezo_text_primary"
-                            android:textSize="12.5sp" />
-
-                        <LinearLayout
+                        <TextView
+                            android:id="@+id/tvDeliverablesList"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="Deliverables: No task files saved yet."
+                            android:textColor="@color/pezo_gold"
+                            android:textSize="11.5sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRunLoopTask"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
                             android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnSaveRegistryUrl"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_marginEnd="8dp"
-                                android:layout_weight="1"
-                                android:text="Save URL"
-                                android:textSize="12.5sp"
-                                app:backgroundTint="@color/pezo_primary"
-                                app:cornerRadius="10dp" />
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnOpenPublicMcpWeb"
-                                style="@style/Widget.Material3.Button.OutlinedButton"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_weight="1"
-                                android:text="Open Web Directory ↗"
-                                android:textColor="@color/pezo_accent"
-                                android:textSize="12sp"
-                                app:cornerRadius="10dp"
-                                app:strokeColor="@color/pezo_accent" />
-                        </LinearLayout>
+                            android:text="▶ Run 10-Step Autonomous Loop"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/pezo_primary"
+                            app:cornerRadius="10dp" />
                     </LinearLayout>
 
-                    <!-- Voice Engine & Safety Gate Card -->
+                    <!-- Voice Engine, Safety Gate & Brain Backup Card -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -383,7 +362,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Voice Engine &amp; Safety Gate"
+                            android:text="Voice Engine, Safety Gate &amp; Backup"
                             android:textColor="@color/pezo_text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -393,7 +372,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
-                            android:text="• Bilingual TTS: Edge Neural (ar-EG-SalmaNeural) + Android Offline TTS fallback\n• Safety Gate: Active (3-retry cap + approval required for destructive tools)\n• Sandbox Isolation: Strict per-MCP process isolation"
+                            android:text="• Bilingual TTS: Edge Neural (ar-EG-SalmaNeural) + Android Offline TTS fallback\n• Safety Gate: Active (3-retry cap + approval required for destructive tools)\n• Sandbox Isolation: Strict per-MCP isolation + MobileBridge"
                             android:textColor="@color/pezo_text_secondary"
                             android:textSize="12.5sp" />
 
