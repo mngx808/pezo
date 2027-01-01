@@ -33,20 +33,27 @@ import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
 import com.pezo.agent.databinding.ActivityMainBinding
 import com.pezo.agent.service.PezoForegroundService
+import com.pezo.agent.voice.AndroidSpeechTranscriber
 import com.pezo.agent.voice.VoiceController
 import com.pezo.agent.worker.PezoCheckpointWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val EXTRA_PREFILL_PROMPT = "prefill_prompt"
+    }
+
     internal lateinit var binding: ActivityMainBinding
     internal lateinit var adapter: ChatAdapter
     private lateinit var voiceController: VoiceController
+    private lateinit var speechTranscriber: AndroidSpeechTranscriber
 
     private val app get() = application as PezoApp
 
@@ -54,14 +61,30 @@ class MainActivity : AppCompatActivity() {
     private var currentSessionId: String = ""
     private var archiveExpanded: Boolean = false
     private var sessionSearchJob: Job? = null
+    private var startupSyncJob: Job? = null
+    private var lastSeenKeysRevision: Long = 0L
 
     private var lastPulseReport: PulseScanReport? = null
     private val stagedAttachments = ArrayList<ChatAttachmentPayload>()
 
+    // Live dictation & voice clip state
+    private var isVoiceBarActive = false
+    private var activeVoiceMode = "live_dictation"
+    private var isVoicePaused = false
+    private var dictationSessionId = 0
+    private var originalDraft = ""
+    private var committedDictation = ""
+    private var currentPartialDictation = ""
+    private var recordingStartMs = 0L
+    private var pausedAccumMs = 0L
+    private var pauseStartedMs = 0L
+    private var recTimerJob: Job? = null
+    private var ampJob: Job? = null
+
     private val micPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                toggleVoiceRecording()
+                startOrToggleVoiceInput()
             } else {
                 Toast.makeText(
                     this,
@@ -101,8 +124,18 @@ class MainActivity : AppCompatActivity() {
             binding.drawerPanel,
         )
 
-        voiceController = VoiceController(this)
+        voiceController = VoiceController(this).apply {
+            onPlaybackChanged = { msgId, playing ->
+                adapter.setPlayingMessageId(if (playing) msgId else null)
+            }
+        }
+        speechTranscriber = AndroidSpeechTranscriber(
+            context = this,
+            mode = AndroidSpeechTranscriber.Mode.DICTATION,
+            language = { app.keyStore.getDictationLanguage() },
+        )
         currentMode = PezoMode.fromId(app.keyStore.getSelectedMode())
+        lastSeenKeysRevision = app.keyStore.getKeysRevision()
 
         // Always keep ONE persistent session ID per conversation across retries & app restarts!
         currentSessionId = app.keyStore.getActiveSessionId() ?: UUID.randomUUID().toString().also {
@@ -123,53 +156,117 @@ class MainActivity : AppCompatActivity() {
         }
 
         showWelcomeOrRestoreSession()
+        handlePrefillIntent(intent)
+        awaitCoreStartupAndSync()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePrefillIntent(intent)
+    }
+
+    private fun handlePrefillIntent(intent: Intent?) {
+        val prefill = intent?.getStringExtra(EXTRA_PREFILL_PROMPT)?.trim().orEmpty()
+        if (prefill.isNotEmpty()) {
+            binding.etPrompt.setText(prefill)
+            binding.etPrompt.setSelection(prefill.length)
+            intent?.removeExtra(EXTRA_PREFILL_PROMPT)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         refreshBottomModelPills()
-        refreshHealthAndActiveMcps()
+        val rev = app.keyStore.getKeysRevision()
+        if (rev != lastSeenKeysRevision) {
+            lastSeenKeysRevision = rev
+            lifecycleScope.launch {
+                val keys = app.keyStore.exportNonEmptyKeysForLocalSync()
+                if (keys.isNotEmpty()) {
+                    runCatching { app.api.syncKeysToCore(keys) }
+                }
+                if (app.keyStore.hasAnyLlmKey()) {
+                    runModelPulse(force = true)
+                }
+                refreshHealthAndActiveMcps()
+            }
+        } else {
+            refreshHealthAndActiveMcps()
+        }
         refreshDrawerSessions()
     }
 
     override fun onDestroy() {
+        stopRecordingJobs()
+        speechTranscriber.cancelTranscriptionSession()
         voiceController.release()
+        startupSyncJob?.cancel()
         super.onDestroy()
+    }
+
+    private fun awaitCoreStartupAndSync() {
+        startupSyncJob?.cancel()
+        startupSyncJob = lifecycleScope.launch {
+            var healthy = false
+            for (attempt in 0 until 20) {
+                val ok = runCatching { app.api.getHealth().ok }.getOrDefault(false)
+                if (ok) {
+                    healthy = true
+                    break
+                }
+                delay(350L)
+            }
+            if (!healthy) return@launch
+            val keys = app.keyStore.exportNonEmptyKeysForLocalSync()
+            if (keys.isNotEmpty()) {
+                runCatching { app.api.syncKeysToCore(keys) }
+            }
+            restoreSessionMessagesIfNeeded()
+            refreshHealthAndActiveMcps()
+            refreshDrawerSessions()
+            if (app.keyStore.hasAnyLlmKey()) {
+                runModelPulse(force = true)
+            }
+        }
     }
 
     private fun showWelcomeOrRestoreSession() {
         appendAgentMessage(
-            text = "أهلاً! أنا Pezo v0.6.\n• اضغط على الموديل أسفل الشاشة لتشغيل النبضة الحية (Live Pulse) واكتشاف الموديلات الشغالة فعلياً داخل مفاتيحك.\n• كل رسائل المحادثة بتتسجل في دردشة واحدة، وتقدر تشغّل الدورة المستمرة (10 خطوات) بأمر `/task` أو من الذاكرة العصبية.",
-            modelMeta = "Pezo Core v0.6 • Ready",
+            text = "أهلاً! أنا Pezo v0.7.\n• عندي وصول مفتوح لكود البرنامج عشان أفهمه وأطوره تلقائياً، وتقدر تراجع أي تعديل أو تعمله Rollback من تبويب Self-Dev.\n• اضغط مطولاً على الميكروفون للتبديل بين الإملاء المباشر المجاني (Live Dictation) وتسجيل المقاطع (Voice Clip).\n• اضغط على الموديل أسفل الشاشة لتشغيل النبضة الحية (Live Pulse) واكتشاف الموديلات الشغالة في مفاتيحك.",
+            modelMeta = "Pezo Core v0.7 • Ready",
             mode = currentMode,
         )
-        // If currentSessionId already has persisted messages in pezo_brain.db, restore them seamlessly!
         lifecycleScope.launch {
-            val savedMsgs = runCatching { app.api.getSessionMessages(currentSessionId) }
-                .getOrDefault(emptyList())
-            if (savedMsgs.isNotEmpty()) {
-                val mapped = savedMsgs.map { m ->
-                    ChatMessageItem(
-                        id = m.id,
-                        sender = if (m.role == "user") "You" else "Pezo",
-                        text = m.content,
-                        isAgent = m.role != "user",
-                        thinking = m.thinking,
-                        modelMeta = m.modelMeta,
-                        attachments = m.attachments,
-                        toolsUsed = m.toolsUsed,
-                        mode = currentMode,
-                    )
-                }
-                adapter.replaceAll(mapped)
-                binding.rvChat.scrollToPosition(mapped.lastIndex)
+            restoreSessionMessagesIfNeeded()
+        }
+    }
+
+    private suspend fun restoreSessionMessagesIfNeeded() {
+        val savedMsgs = runCatching { app.api.getSessionMessages(currentSessionId) }
+            .getOrDefault(emptyList())
+        if (savedMsgs.isNotEmpty()) {
+            val mapped = savedMsgs.map { m ->
+                ChatMessageItem(
+                    id = m.id,
+                    sender = if (m.role == "user") "You" else "Pezo",
+                    text = m.content,
+                    isAgent = m.role != "user",
+                    thinking = m.thinking,
+                    modelMeta = m.modelMeta,
+                    attachments = m.attachments,
+                    toolsUsed = m.toolsUsed,
+                    mode = currentMode,
+                )
             }
+            adapter.replaceAll(mapped)
+            binding.rvChat.scrollToPosition(mapped.lastIndex)
         }
     }
 
     private fun setupChatList() {
         adapter = ChatAdapter(
-            onReadAloud = { msg -> speakReply(msg.text) },
+            onReadAloud = { msg -> speakReply(msg) },
             onApprove = { id -> handleApproval(id, true) },
             onReject = { id -> handleApproval(id, false) },
         )
@@ -242,8 +339,12 @@ class MainActivity : AppCompatActivity() {
             showAttachUrlDialog()
         }
 
-        // Composer Send & Mic
+        // Composer Send & Mic + Recording Bar Controls
         binding.btnSend.setOnClickListener {
+            if (isVoiceBarActive) {
+                finishVoiceInput(sendImmediately = true)
+                return@setOnClickListener
+            }
             val prompt = binding.etPrompt.text.toString().trim()
             if (prompt.isNotEmpty() || stagedAttachments.isNotEmpty()) {
                 val finalPrompt = prompt.ifEmpty { "حلل المرفقات دي واديني ملخص واضح." }
@@ -260,9 +361,20 @@ class MainActivity : AppCompatActivity() {
             if (!hasMic) {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             } else {
-                toggleVoiceRecording()
+                startOrToggleVoiceInput()
             }
         }
+        binding.btnMic.setOnLongClickListener {
+            showVoiceModeAndLanguageDialog()
+            true
+        }
+        binding.btnVoiceModeChip.setOnClickListener {
+            showVoiceModeAndLanguageDialog()
+        }
+        binding.btnRecCancel.setOnClickListener { cancelVoiceInput() }
+        binding.btnRecPauseResume.setOnClickListener { togglePauseVoiceInput() }
+        binding.btnRecDone.setOnClickListener { finishVoiceInput(sendImmediately = false) }
+        binding.btnRecSend.setOnClickListener { finishVoiceInput(sendImmediately = true) }
 
         // Navigation Drawer Controls
         binding.btnNewChat.setOnClickListener {
@@ -298,6 +410,13 @@ class MainActivity : AppCompatActivity() {
             startActivity(
                 Intent(this, NeuralBrainActivity::class.java)
                     .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SKILLS),
+            )
+        }
+        binding.navSelfDev.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(
+                Intent(this, NeuralBrainActivity::class.java)
+                    .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SELF_DEV),
             )
         }
         binding.navMcpStore.setOnClickListener {
@@ -795,7 +914,7 @@ class MainActivity : AppCompatActivity() {
                     sender = "Pezo",
                     text = "محادثة جديدة جاهزة بوضع ${currentMode.label} (${currentMode.arLabel}). اسألني أي حاجة أو أرفق ملفاتك!",
                     isAgent = true,
-                    modelMeta = "Pezo Core v0.6 • New Chat",
+                    modelMeta = "Pezo Core v0.7 • New Chat",
                     mode = currentMode,
                 ),
             ),
@@ -954,7 +1073,10 @@ class MainActivity : AppCompatActivity() {
                     binding.tvStatus.text = "● v${h.version} • $provShort • ${h.nodes} nodes"
                 }
                 .onFailure {
-                    binding.tvStatus.text = "● Starting core…"
+                    val cur = binding.tvStatus.text?.toString().orEmpty()
+                    if (cur.isBlank() || cur.contains("starting", ignoreCase = true)) {
+                        binding.tvStatus.text = "● Starting core…"
+                    }
                 }
 
             runCatching { app.api.searchMcpCatalog(pinnedOrEnabledOnly = true, limit = 12) }
@@ -1146,54 +1268,324 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleVoiceRecording() {
-        if (!voiceController.isRecording) {
+    private fun startOrToggleVoiceInput() {
+        if (isVoiceBarActive) {
+            finishVoiceInput(sendImmediately = false)
+            return
+        }
+        val preferred = app.keyStore.getVoiceInputMode()
+        val chosenMode = if (preferred == "live_dictation" && !AndroidSpeechTranscriber.isAvailable(this)) {
+            Toast.makeText(
+                this,
+                "الإملاء المباشر غير متاح على الجهاز — تم التحويل تلقائياً لوضع Voice Clip.",
+                Toast.LENGTH_SHORT,
+            ).show()
+            "voice_clip"
+        } else {
+            preferred
+        }
+
+        // Stop any active TTS playback while the user speaks
+        voiceController.stopPlayback()
+        hideOverlays()
+
+        originalDraft = binding.etPrompt.text?.toString().orEmpty()
+        committedDictation = ""
+        currentPartialDictation = ""
+        activeVoiceMode = chosenMode
+        isVoicePaused = false
+        isVoiceBarActive = true
+        recordingStartMs = System.currentTimeMillis()
+        pausedAccumMs = 0L
+        pauseStartedMs = 0L
+
+        updateVoiceModeChip()
+        binding.liveWaveformView.reset()
+        binding.voiceRecordingBar.visibility = View.VISIBLE
+        binding.btnRecPauseResume.setImageResource(R.drawable.ic_pause)
+        binding.btnMic.setImageResource(R.drawable.ic_stop)
+        binding.btnMic.imageTintList = ColorStateList.valueOf(0xFFF87171.toInt())
+        binding.tvRecTimer.text = "00:00"
+        binding.tvRecStatus.text = if (chosenMode == "live_dictation") "Listening…" else "Recording…"
+        binding.tvRecStatus.setTextColor(0xFF2DD4BF.toInt())
+
+        if (chosenMode == "live_dictation") {
+            val sid = ++dictationSessionId
+            speechTranscriber.startTranscriptionSession(
+                scope = lifecycleScope,
+                onPartialText = { partial ->
+                    if (sid == dictationSessionId && isVoiceBarActive && !isVoicePaused) {
+                        currentPartialDictation = partial
+                        val combined = composeDraft(originalDraft, committedDictation, currentPartialDictation)
+                        binding.etPrompt.setText(combined)
+                        binding.etPrompt.setSelection(combined.length)
+                    }
+                },
+                onFinalText = { finalChunk ->
+                    if (sid == dictationSessionId && isVoiceBarActive && finalChunk.isNotBlank()) {
+                        committedDictation = listOf(committedDictation, finalChunk.trim())
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                        currentPartialDictation = ""
+                        val combined = composeDraft(originalDraft, committedDictation, "")
+                        binding.etPrompt.setText(combined)
+                        binding.etPrompt.setSelection(combined.length)
+                    }
+                },
+                onError = { message ->
+                    if (sid == dictationSessionId) {
+                        resetVoiceBarUi()
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    }
+                },
+            )
+            startRecordingJobs(isLiveDictation = true)
+        } else {
             runCatching { voiceController.startRecording() }
                 .onSuccess {
-                    binding.btnMic.setImageResource(R.drawable.ic_stop)
-                    binding.btnMic.imageTintList = ColorStateList.valueOf(0xFFF87171.toInt())
-                    Toast.makeText(
-                        this,
-                        "Listening (عربي / English)… tap Stop when done",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    startRecordingJobs(isLiveDictation = false)
                 }
                 .onFailure { err ->
+                    resetVoiceBarUi()
                     Toast.makeText(this, "Mic error: ${err.message}", Toast.LENGTH_LONG).show()
                 }
+        }
+    }
+
+    private fun togglePauseVoiceInput() {
+        if (!isVoiceBarActive) return
+        if (!isVoicePaused) {
+            isVoicePaused = true
+            pauseStartedMs = System.currentTimeMillis()
+            if (activeVoiceMode == "live_dictation") {
+                speechTranscriber.pauseTranscriptionSession()
+            } else {
+                voiceController.pauseRecording()
+            }
+            binding.liveWaveformView.setPaused(true)
+            binding.btnRecPauseResume.setImageResource(R.drawable.ic_play)
+            binding.tvRecStatus.text = "Paused"
+            binding.tvRecStatus.setTextColor(0xFFF5B841.toInt())
         } else {
-            binding.btnMic.setImageResource(R.drawable.ic_mic)
-            binding.btnMic.imageTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.pezo_text_primary))
+            isVoicePaused = false
+            if (pauseStartedMs > 0L) {
+                pausedAccumMs += (System.currentTimeMillis() - pauseStartedMs).coerceAtLeast(0L)
+                pauseStartedMs = 0L
+            }
+            if (activeVoiceMode == "live_dictation") {
+                speechTranscriber.resumeTranscriptionSession()
+            } else {
+                voiceController.resumeRecording()
+            }
+            binding.liveWaveformView.setPaused(false)
+            binding.btnRecPauseResume.setImageResource(R.drawable.ic_pause)
+            binding.tvRecStatus.text = if (activeVoiceMode == "live_dictation") "Listening…" else "Recording…"
+            binding.tvRecStatus.setTextColor(0xFF2DD4BF.toInt())
+        }
+    }
+
+    private fun cancelVoiceInput() {
+        if (!isVoiceBarActive) return
+        dictationSessionId++
+        if (activeVoiceMode == "live_dictation") {
+            speechTranscriber.cancelTranscriptionSession()
+        } else {
+            voiceController.cancelRecording()
+        }
+        binding.etPrompt.setText(originalDraft)
+        binding.etPrompt.setSelection(originalDraft.length)
+        resetVoiceBarUi()
+    }
+
+    private fun finishVoiceInput(sendImmediately: Boolean) {
+        if (!isVoiceBarActive) return
+        if (activeVoiceMode == "live_dictation") {
+            val finishSid = ++dictationSessionId
+            val baseSnapshot = originalDraft
+            val committedSnapshot = committedDictation
+            val partialSnapshot = currentPartialDictation
+            resetVoiceBarUi()
+            speechTranscriber.stopTranscriptionSession { trailing ->
+                if (finishSid == dictationSessionId) {
+                    val tail = trailing.ifBlank { partialSnapshot }.trim()
+                    val finalText = composeDraft(baseSnapshot, committedSnapshot, tail)
+                    if (sendImmediately) {
+                        if (finalText.isNotBlank() || stagedAttachments.isNotEmpty()) {
+                            binding.etPrompt.text.clear()
+                            sendPrompt(finalText.ifBlank { "حلل المرفقات دي واديني ملخص واضح." })
+                        }
+                    } else if (finalText.isNotBlank()) {
+                        binding.etPrompt.setText(finalText)
+                        binding.etPrompt.setSelection(finalText.length)
+                    }
+                }
+            }
+        } else {
+            val baseSnapshot = originalDraft
             val audioBytes = voiceController.stopRecordingAndReadBytes()
+            resetVoiceBarUi()
             if (audioBytes == null || audioBytes.isEmpty()) {
                 Toast.makeText(this, "No audio recorded", Toast.LENGTH_SHORT).show()
                 return
             }
             binding.btnMic.isEnabled = false
+            binding.tvStatus.text = "● Transcribing voice clip…"
+            val langHint = app.keyStore.getDictationLanguage().ifBlank { "ar-EG,en" }
             lifecycleScope.launch {
-                runCatching { app.api.transcribeAudio(audioBytes, "audio/mp4", "recording.m4a") }
+                runCatching {
+                    app.api.transcribeAudio(audioBytes, "audio/mp4", "recording.m4a", langHint)
+                }
                     .onSuccess { stt ->
-                        binding.etPrompt.setText(stt.text)
-                        binding.etPrompt.setSelection(stt.text.length)
+                        val finalText = composeDraft(baseSnapshot, stt.text.trim(), "")
+                        if (sendImmediately && (finalText.isNotBlank() || stagedAttachments.isNotEmpty())) {
+                            binding.etPrompt.text.clear()
+                            sendPrompt(finalText.ifBlank { "حلل المرفقات دي واديني ملخص واضح." })
+                        } else if (finalText.isNotBlank()) {
+                            binding.etPrompt.setText(finalText)
+                            binding.etPrompt.setSelection(finalText.length)
+                        }
+                        refreshHealthAndActiveMcps()
                     }
                     .onFailure { err ->
-                        Toast.makeText(this@MainActivity, "STT error: ${err.message}", Toast.LENGTH_LONG).show()
+                        val msg = err.message.orEmpty()
+                        val hint = if (
+                            msg.contains("key", ignoreCase = true) ||
+                            msg.contains("not configured", ignoreCase = true) ||
+                            msg.contains("401") ||
+                            msg.contains("403")
+                        ) {
+                            "\nاضغط مطولاً على الميكروفون وحوّل إلى الإملاء المباشر المجاني (Live Dictation)!"
+                        } else {
+                            ""
+                        }
+                        Toast.makeText(this@MainActivity, "STT error: $msg$hint", Toast.LENGTH_LONG).show()
+                        refreshHealthAndActiveMcps()
                     }
                 binding.btnMic.isEnabled = true
             }
         }
     }
 
-    private fun speakReply(text: String) {
+    private fun startRecordingJobs(isLiveDictation: Boolean) {
+        stopRecordingJobs()
+        recTimerJob = lifecycleScope.launch {
+            while (isActive && isVoiceBarActive) {
+                val now = System.currentTimeMillis()
+                val elapsed = if (isVoicePaused) {
+                    (pauseStartedMs - recordingStartMs - pausedAccumMs).coerceAtLeast(0L)
+                } else {
+                    (now - recordingStartMs - pausedAccumMs).coerceAtLeast(0L)
+                }
+                val totalSec = elapsed / 1000L
+                binding.tvRecTimer.text = String.format("%02d:%02d", totalSec / 60L, totalSec % 60L)
+                binding.viewRecDot.alpha = if (isVoicePaused) 0.45f else if ((now / 500L) % 2L == 0L) 1f else 0.35f
+                delay(250L)
+            }
+        }
+        ampJob = lifecycleScope.launch {
+            if (isLiveDictation) {
+                speechTranscriber.latestAmplitude.collect { amp ->
+                    if (isVoiceBarActive && !isVoicePaused) {
+                        binding.liveWaveformView.pushAmplitude(amp)
+                    }
+                }
+            } else {
+                while (isActive && isVoiceBarActive) {
+                    if (!isVoicePaused) {
+                        binding.liveWaveformView.pushAmplitude(voiceController.currentAmplitude())
+                    }
+                    delay(60L)
+                }
+            }
+        }
+    }
+
+    private fun stopRecordingJobs() {
+        recTimerJob?.cancel()
+        recTimerJob = null
+        ampJob?.cancel()
+        ampJob = null
+    }
+
+    private fun resetVoiceBarUi() {
+        stopRecordingJobs()
+        isVoiceBarActive = false
+        isVoicePaused = false
+        committedDictation = ""
+        currentPartialDictation = ""
+        binding.voiceRecordingBar.visibility = View.GONE
+        binding.liveWaveformView.reset()
+        binding.btnRecPauseResume.setImageResource(R.drawable.ic_pause)
+        binding.btnMic.setImageResource(R.drawable.ic_mic)
+        binding.btnMic.imageTintList =
+            ColorStateList.valueOf(ContextCompat.getColor(this, R.color.pezo_text_primary))
+    }
+
+    private fun composeDraft(base: String, committed: String, partial: String): String =
+        listOf(base.trim(), committed.trim(), partial.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+
+    private fun updateVoiceModeChip() {
+        val modeLabel = if (activeVoiceMode == "live_dictation") "Live" else "Clip"
+        val langLabel = when (val lang = app.keyStore.getDictationLanguage()) {
+            "" -> "Auto"
+            else -> lang
+        }
+        binding.btnVoiceModeChip.text = "$modeLabel • $langLabel"
+    }
+
+    private fun showVoiceModeAndLanguageDialog() {
+        val options = arrayOf(
+            "إملاء مباشر مجاني (Live Dictation • بدون مفاتيح)",
+            "تسجيل مقطع صوتي (Voice Clip • Gemini / Groq STT)",
+            "اللغة: مصري (ar-EG)",
+            "اللغة: عربي (ar)",
+            "Language: English (en-US)",
+            "اللغة: تلقائي (System Auto)",
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("إعدادات الإدخال الصوتي واللغة")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> app.keyStore.setVoiceInputMode("live_dictation")
+                    1 -> app.keyStore.setVoiceInputMode("voice_clip")
+                    2 -> app.keyStore.setDictationLanguage("ar-EG")
+                    3 -> app.keyStore.setDictationLanguage("ar")
+                    4 -> app.keyStore.setDictationLanguage("en-US")
+                    5 -> app.keyStore.setDictationLanguage("")
+                }
+                if (isVoiceBarActive && which >= 2) {
+                    updateVoiceModeChip()
+                }
+                Toast.makeText(
+                    this,
+                    "تم الحفظ: ${options[which]}",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun speakReply(msg: ChatMessageItem) {
+        if (voiceController.playingMessageId == msg.id) {
+            voiceController.stopPlayback()
+            return
+        }
         lifecycleScope.launch {
             val voice = app.keyStore.getDefaultVoice()
-            runCatching { app.api.synthesizeSpeech(text, voice) }
+            runCatching { app.api.synthesizeSpeech(msg.text, voice) }
                 .onSuccess { audio ->
-                    voiceController.playAudioBytes(audio.bytes, audio.contentType)
+                    voiceController.playAudioBytes(
+                        messageId = msg.id,
+                        bytes = audio.bytes,
+                        contentType = audio.contentType,
+                        fallbackText = msg.text,
+                    )
                 }
                 .onFailure {
-                    voiceController.speakOfflineFallback(text)
+                    voiceController.speakOfflineFallback(msg.id, msg.text)
                 }
         }
     }

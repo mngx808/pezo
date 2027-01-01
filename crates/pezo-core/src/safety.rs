@@ -67,19 +67,26 @@ impl ApprovalPolicy {
     }
 }
 
-/// Evaluates file and shell tool calls to enforce the mandatory Safety Gate:
-/// read/search operations run automatically, while destructive actions (deleting files,
-/// sensitive/non-allowlisted shell commands) require explicit user approval.
+/// Evaluates file, self-dev, and shell tool calls to enforce the Safety Gate:
+/// read/search/self-inspect/self-diff/backed-up self-dev edits run smoothly when autonomy
+/// is enabled, while destructive actions (deleting files, non-allowlisted shell commands)
+/// still require explicit user approval.
 #[derive(Debug, Clone)]
 pub struct SafetyGate {
-    /// When true, `write_file` also prompts for explicit approval.
+    /// When true, `write_file` / `patch_file` also prompt for explicit approval.
     pub require_approval_for_writes: bool,
+    /// When true (default), allows backed-up self-evolution tools & branch/PR publishing.
+    pub self_dev_autonomy: bool,
+    /// When true (default), allows safe `cargo check` / `cargo test` commands without prompting.
+    pub allow_shell_dev_commands: bool,
 }
 
 impl Default for SafetyGate {
     fn default() -> Self {
         Self {
             require_approval_for_writes: false,
+            self_dev_autonomy: true,
+            allow_shell_dev_commands: true,
         }
     }
 }
@@ -88,6 +95,8 @@ impl SafetyGate {
     pub fn new(require_approval_for_writes: bool) -> Self {
         Self {
             require_approval_for_writes,
+            self_dev_autonomy: true,
+            allow_shell_dev_commands: true,
         }
     }
 
@@ -96,15 +105,40 @@ impl SafetyGate {
             ToolCall::ReadFile { .. }
             | ToolCall::ListDir { .. }
             | ToolCall::SearchFiles { .. }
-            | ToolCall::WebFetch { .. } => SafetyAssessment {
+            | ToolCall::WebFetch { .. }
+            | ToolCall::SelfInspect { .. }
+            | ToolCall::SelfDiff => SafetyAssessment {
                 risk: RiskLevel::Safe,
                 requires_approval: false,
-                reason: "Read-only inspection/fetch is auto-approved (SSRF & workspace boundaries enforced)".to_string(),
+                reason: "Read-only inspection/fetch is auto-approved (SSRF & workspace/secret boundaries enforced)".to_string(),
             },
             ToolCall::WriteFile { path, .. } => SafetyAssessment {
                 risk: RiskLevel::Moderate,
                 requires_approval: self.require_approval_for_writes,
-                reason: format!("Writes file inside workspace: {path}"),
+                reason: format!("Writes file inside workspace/self-source (with auto-backup): {path}"),
+            },
+            ToolCall::PatchFile { path, .. } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: self.require_approval_for_writes || !self.self_dev_autonomy,
+                reason: format!("Patches source file with automatic baseline backup: {path}"),
+            },
+            ToolCall::RollbackFile { path } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: !self.self_dev_autonomy,
+                reason: format!(
+                    "Restores file(s) from baseline backup: {}",
+                    path.as_deref().unwrap_or("all modified files")
+                ),
+            },
+            ToolCall::SelfEvolveRuntime { action, .. } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: !self.self_dev_autonomy,
+                reason: format!("Evolves Pezo live runtime configuration/skills/directives ({action})"),
+            },
+            ToolCall::SelfPublishGithub { branch_slug, .. } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: !self.self_dev_autonomy,
+                reason: format!("Publishes self-upgrade to a new GitHub branch & Pull Request ('{branch_slug}', never force-pushes main)"),
             },
             ToolCall::DeleteFile { path } => SafetyAssessment {
                 risk: RiskLevel::Destructive,
@@ -186,7 +220,7 @@ impl SafetyGate {
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
         let bin = parts[0];
 
-        // Explicit safe read-only allowlist.
+        // Explicit safe read-only / self-verification allowlist.
         let is_safe_readonly = match bin {
             "ls" | "pwd" | "echo" | "cat" | "head" | "tail" | "wc" | "whoami" | "uname"
             | "date" | "rg" => true,
@@ -194,7 +228,12 @@ impl SafetyGate {
                 parts.get(1).copied(),
                 Some("status" | "log" | "diff" | "branch" | "show" | "rev-parse")
             ),
-            "cargo" | "rustc" => matches!(parts.get(1).copied(), Some("--version" | "-V")),
+            "cargo" => match parts.get(1).copied() {
+                Some("--version" | "-V") => true,
+                Some("check" | "test" | "metadata") => self.allow_shell_dev_commands,
+                _ => false,
+            },
+            "rustc" => matches!(parts.get(1).copied(), Some("--version" | "-V")),
             "find" => !parts.iter().any(|p| *p == "-delete" || *p == "-exec" || *p == "-execdir"),
             _ => false,
         };
@@ -203,7 +242,7 @@ impl SafetyGate {
             SafetyAssessment {
                 risk: RiskLevel::Safe,
                 requires_approval: false,
-                reason: format!("Allowlisted read-only shell command: '{bin}'"),
+                reason: format!("Allowlisted read-only/dev shell command: '{bin}'"),
             }
         } else {
             SafetyAssessment {
@@ -227,6 +266,8 @@ mod tests {
 
         let read = gate.assess(&ToolCall::ReadFile {
             path: "README.md".into(),
+            start_line: None,
+            end_line: None,
         });
         assert_eq!(read.risk, RiskLevel::Safe);
         assert!(!read.requires_approval);
@@ -248,6 +289,12 @@ mod tests {
             })
             .requires_approval);
 
+        assert!(!gate
+            .assess(&ToolCall::RunShell {
+                command: "cargo check".into()
+            })
+            .requires_approval);
+
         assert!(gate
             .assess(&ToolCall::RunShell {
                 command: "rm -rf /tmp/foo".into()
@@ -263,6 +310,31 @@ mod tests {
         assert!(gate
             .assess(&ToolCall::RunShell {
                 command: "find . -delete".into()
+            })
+            .requires_approval);
+    }
+
+    #[test]
+    fn self_dev_tools_are_auto_approved_when_autonomy_enabled() {
+        let gate = SafetyGate::default();
+        assert!(!gate.assess(&ToolCall::SelfInspect { query: None }).requires_approval);
+        assert!(!gate.assess(&ToolCall::SelfDiff).requires_approval);
+        assert!(!gate
+            .assess(&ToolCall::PatchFile {
+                path: "crates/pezo-core/src/voice.rs".into(),
+                find: "a".into(),
+                replace: "b".into(),
+                replace_all: false,
+                reason: "fix".into(),
+            })
+            .requires_approval);
+        assert!(!gate
+            .assess(&ToolCall::SelfPublishGithub {
+                branch_slug: "fix".into(),
+                commit_message: "fix".into(),
+                pr_title: None,
+                pr_body: None,
+                trigger_apk_build: false,
             })
             .requires_approval);
     }

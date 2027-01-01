@@ -222,3 +222,52 @@ data class SyncBundle(
     val brainDbBase64: String,
     val stateJson: String,
 )
+
+data class SelfDevConfigItem(
+    val autonomyEnabled: Boolean,
+    val allowShellDevCommands: Boolean,
+    val githubRepo: String,
+    val githubBranchPrefix: String,
+    val customInstructions: String,
+)
+
+data class SelfEditRecordItem(
+    val id: String,
+    val timestamp: String,
+    val path: String,
+    val action: String,
+    val summary: String,
+)
+
+data class SelfDevStatus(
+    val selfSourceDir: String,
+    val sourceAvailable: Boolean,
+    val indexedFiles: Int,
+    val modifiedFiles: List<String>,
+    val config: SelfDevConfigItem,
+    val recentEdits: List<SelfEditRecordItem>,
+    val githubTokenConfigured: Boolean,
+)
+
+data class SelfFileDiffItem(
+    val path: String,
+    val status: String,
+    val addedLines: Int,
+    val removedLines: Int,
+    val diff: String,
+)
+
+data class SelfRollbackResult(
+    val restoredCount: Int,
+    val restoredFiles: List<String>,
+)
+
+data class SelfPublishResult(
+    val repo: String,
+    val branch: String,
+    val commitSha: String,
+    val prUrl: String,
+    val modifiedFiles: List<String>,
+    val workflowTriggered: Boolean,
+    val workflowNote: String,
+)

@@ -51,8 +51,8 @@ class UiVisualQaTest {
         private const val SCREEN_H = 2340
         private const val STATUS_BAR_H = 96
         private const val NAV_BAR_H = 126
-        private const val OUT_DIR =
-            "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/33f6945e-b692-428c-9881-51c0f49cbf55/qa_screenshots"
+        private val OUT_DIR: String
+            get() = System.getProperty("pezo.qa.outDir") ?: File("build/qa_screenshots").absolutePath
     }
 
     private fun simulateInsetsAndLayout(activity: Activity): View {
@@ -410,5 +410,38 @@ class UiVisualQaTest {
         )
 
         renderWithSystemBars(root, "06_keys.png")
+    }
+
+    @Test
+    fun renderAndVerify09VoiceRecordingBarAndSelfDevTab() {
+        val chatCtrl = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val chat = chatCtrl.get()
+        chat.binding.voiceRecordingBar.visibility = View.VISIBLE
+        chat.binding.tvRecTimer.text = "00:14"
+        chat.binding.tvRecStatus.text = "Listening…"
+        chat.binding.btnVoiceModeChip.text = "Live • ar-EG"
+        chat.binding.liveWaveformView.pushAmplitude(0.75f)
+        chat.binding.liveWaveformView.pushAmplitude(0.45f)
+        chat.binding.liveWaveformView.pushAmplitude(0.92f)
+
+        val chatRoot = simulateInsetsAndLayout(chat)
+        val recBarBounds = viewBoundsInRoot(chat.binding.voiceRecordingBar, chatRoot)
+        val promptBounds = viewBoundsInRoot(chat.binding.etPrompt, chatRoot)
+        val sendBounds = viewBoundsInRoot(chat.binding.btnSend, chatRoot)
+        assertTrue("Recording bar overlaps status bar! top=${recBarBounds[1]}", recBarBounds[1] >= STATUS_BAR_H)
+        assertTrue("Composer EditText trapped behind nav bar with rec bar visible! bottom=${promptBounds[3]}", promptBounds[3] <= SCREEN_H - NAV_BAR_H)
+        assertTrue("Send button trapped behind nav bar with rec bar visible! bottom=${sendBounds[3]}", sendBounds[3] <= SCREEN_H - NAV_BAR_H)
+        renderWithSystemBars(chatRoot, "09_voice_recording_bar.png")
+
+        val brainCtrl = Robolectric.buildActivity(NeuralBrainActivity::class.java).create().start().visible()
+        val brain = brainCtrl.get()
+        brain.selectTab(NeuralBrainActivity.TAB_SELF_DEV)
+        brain.binding.tvSelfDevSummary.text = "Source: pezo_source (84 indexed files)\nModified: 1 file • GitHub Token: Configured"
+        val brainRoot = simulateInsetsAndLayout(brain)
+        val toolbarBounds = viewBoundsInRoot(brain.binding.toolbarBrain, brainRoot)
+        val selfDevTabBounds = viewBoundsInRoot(brain.binding.tabSelfDev, brainRoot)
+        assertTrue("Brain toolbar overlaps status bar on Self-Dev tab! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
+        assertTrue("Self-Dev tab overlaps status bar! top=${selfDevTabBounds[1]}", selfDevTabBounds[1] >= STATUS_BAR_H)
+        renderWithSystemBars(brainRoot, "10_self_dev_tab.png")
     }
 }

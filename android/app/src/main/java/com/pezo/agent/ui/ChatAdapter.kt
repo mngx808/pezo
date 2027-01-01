@@ -37,6 +37,18 @@ class ChatAdapter(
 ) : RecyclerView.Adapter<ChatAdapter.Holder>() {
 
     private val items = ArrayList<ChatMessageItem>()
+    private var playingMessageId: String? = null
+
+    fun setPlayingMessageId(id: String?) {
+        if (playingMessageId == id) return
+        val prev = playingMessageId
+        playingMessageId = id
+        items.forEachIndexed { idx, item ->
+            if (item.id == prev || item.id == id) {
+                notifyItemChanged(idx)
+            }
+        }
+    }
 
     fun append(item: ChatMessageItem) {
         items.add(item)
@@ -158,6 +170,11 @@ class ChatAdapter(
             Toast.makeText(v.context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
         }
 
+        val isSpeaking = msg.id == playingMessageId
+        b.btnReadAloud.setImageResource(if (isSpeaking) R.drawable.ic_stop else R.drawable.ic_volume_up)
+        b.btnReadAloud.imageTintList = android.content.res.ColorStateList.valueOf(
+            if (isSpeaking) 0xFFF87171.toInt() else 0xFF2DD4BF.toInt(),
+        )
         b.btnReadAloud.setOnClickListener { onReadAloud(msg) }
 
         val approvalId = msg.pendingApprovalId

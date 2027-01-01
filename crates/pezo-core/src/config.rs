@@ -91,6 +91,8 @@ pub struct PezoConfig {
     pub db_path: PathBuf,
     pub state_path: PathBuf,
     pub workspace_dir: PathBuf,
+    pub self_source_dir: PathBuf,
+    pub github_repo: String,
     pub gemini: ProviderConfig,
     pub openrouter: ProviderConfig,
     pub openai: ProviderConfig,
@@ -112,6 +114,13 @@ impl PezoConfig {
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
 
+        let workspace_raw = PathBuf::from(env_or("PEZO_WORKSPACE_DIR", "."));
+        let workspace_dir = workspace_raw.canonicalize().unwrap_or(workspace_raw);
+        let workspace_env = workspace_dir.join(".env");
+        if workspace_env.is_file() {
+            let _ = dotenvy::from_path(&workspace_env);
+        }
+
         let bind_str = env_or("PEZO_BIND_ADDR", "127.0.0.1:7420");
         let bind_addr: SocketAddr = bind_str
             .parse()
@@ -125,8 +134,18 @@ impl PezoConfig {
 
         let db_path = PathBuf::from(env_or("PEZO_DB_PATH", "pezo_brain.db"));
         let state_path = PathBuf::from(env_or("PEZO_STATE_PATH", "state.json"));
-        let workspace_raw = PathBuf::from(env_or("PEZO_WORKSPACE_DIR", "."));
-        let workspace_dir = workspace_raw.canonicalize().unwrap_or(workspace_raw);
+
+        let self_source_raw = match env_non_empty("PEZO_SELF_SOURCE_DIR") {
+            Some(p) => PathBuf::from(p),
+            None if workspace_dir.join("Cargo.toml").is_file()
+                && workspace_dir.join("crates/pezo-core").is_dir() =>
+            {
+                workspace_dir.clone()
+            }
+            None => workspace_dir.join("pezo_source"),
+        };
+        let self_source_dir = self_source_raw.canonicalize().unwrap_or(self_source_raw);
+        let github_repo = env_or("PEZO_GITHUB_REPO", "mngx808/pezo");
 
         let llm_timeout_secs = env_u64("PEZO_LLM_TIMEOUT_SECS", 60);
 
@@ -239,6 +258,8 @@ impl PezoConfig {
             db_path,
             state_path,
             workspace_dir,
+            self_source_dir,
+            github_repo,
             gemini,
             openrouter,
             openai,
@@ -258,11 +279,14 @@ impl PezoConfig {
     /// Creates a minimal local configuration suitable for tests or embedded usage.
     pub fn for_paths(db_path: PathBuf, state_path: PathBuf, workspace_dir: PathBuf) -> Self {
         let sandbox_root = workspace_dir.join(".pezo").join("sandboxes");
+        let self_source_dir = workspace_dir.join("pezo_source");
         Self {
             bind_addr: "127.0.0.1:7420".parse().expect("valid loopback addr"),
             db_path,
             state_path,
             workspace_dir,
+            self_source_dir,
+            github_repo: "mngx808/pezo".to_string(),
             gemini: ProviderConfig {
                 api_key: None,
                 base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),

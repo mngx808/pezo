@@ -31,12 +31,17 @@ class SecureKeyStore(private val context: Context) {
         const val KEY_PROVIDER = "PEZO_SELECTED_PROVIDER"
         const val KEY_MODEL = "PEZO_SELECTED_MODEL"
         const val KEY_THINKING = "PEZO_THINKING_EFFORT"
+        const val KEY_VOICE_MODE = "PEZO_VOICE_INPUT_MODE"
+        const val KEY_DICTATION_LANG = "PEZO_DICTATION_LANG"
+        const val KEY_KEYS_REVISION = "PEZO_KEYS_REVISION"
 
         const val DEFAULT_BASE_URL = "http://127.0.0.1:7420"
         const val DEFAULT_VOICE = "ar-EG-SalmaNeural"
         const val DEFAULT_PROVIDER = "gemini"
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_THINKING = "medium"
+        const val DEFAULT_VOICE_MODE = "live_dictation"
+        const val DEFAULT_DICTATION_LANG = "ar-EG"
 
         val API_KEY_NAMES = listOf(
             "OPENROUTER_API_KEY",
@@ -203,6 +208,31 @@ class SecureKeyStore(private val context: Context) {
 
     fun setSelectedMode(mode: String) {
         writeSecureString("PEZO_SELECTED_MODE", mode.trim().ifEmpty { "chat" })
+    }
+
+    fun getVoiceInputMode(): String =
+        readSecureString(KEY_VOICE_MODE)?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: DEFAULT_VOICE_MODE
+
+    fun setVoiceInputMode(mode: String) {
+        val normalized = if (mode == "voice_clip") "voice_clip" else DEFAULT_VOICE_MODE
+        writeSecureString(KEY_VOICE_MODE, normalized)
+    }
+
+    fun getDictationLanguage(): String =
+        readSecureString(KEY_DICTATION_LANG)?.trim() ?: DEFAULT_DICTATION_LANG
+
+    fun setDictationLanguage(lang: String) {
+        writeSecureString(KEY_DICTATION_LANG, lang.trim())
+    }
+
+    fun getKeysRevision(): Long =
+        readSecureString(KEY_KEYS_REVISION)?.toLongOrNull() ?: 0L
+
+    fun bumpKeysRevision(): Long {
+        val next = getKeysRevision() + 1L
+        writeSecureString(KEY_KEYS_REVISION, next.toString())
+        return next
     }
 
     fun getActiveSessionId(): String? =

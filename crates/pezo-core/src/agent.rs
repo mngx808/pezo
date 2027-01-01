@@ -13,10 +13,13 @@ use crate::llm::{
 };
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::{ApprovalDecision, ApprovalPolicy, SafetyGate};
+use crate::self_dev::SelfDevManager;
 use crate::state::{PortableState, StateStore};
 use crate::telegram::TelegramBot;
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
 use crate::web::{WebFetchRequest, WebFetcher};
+
+const MAX_CHAT_TOOL_STEPS: usize = 8;
 
 /// Multimodal or document attachment sent alongside a chat prompt.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,6 +136,7 @@ pub struct AgentEngine {
     mcp: Option<Arc<McpSandboxManager>>,
     web: Option<Arc<WebFetcher>>,
     telegram: Option<Arc<TelegramBot>>,
+    self_dev: Option<Arc<SelfDevManager>>,
 }
 
 impl AgentEngine {
@@ -152,7 +156,17 @@ impl AgentEngine {
             mcp: None,
             web: None,
             telegram: None,
+            self_dev: None,
         }
+    }
+
+    pub fn with_self_dev(mut self, self_dev: Arc<SelfDevManager>) -> Self {
+        self.self_dev = Some(self_dev);
+        self
+    }
+
+    pub fn self_dev(&self) -> Option<&Arc<SelfDevManager>> {
+        self.self_dev.as_ref()
     }
 
     pub fn with_mcp(mut self, mcp: Arc<McpSandboxManager>) -> Self {
@@ -431,11 +445,32 @@ impl AgentEngine {
         };
 
         let capabilities_ctx = self.llm.capability_summary();
+        let self_dev_ctx = match &self.self_dev {
+            Some(mgr) => format!("\n\n{}", mgr.architecture_prompt_summary()),
+            None => String::new(),
+        };
+        let tool_protocol = "\n\nSelf-Development & Agent Tools Protocol:\n\
+You have FULL open access to your own codebase (`crates/`, `android/`, `docs/`, `.github/`, `Cargo.toml`) and live runtime configuration. To execute a tool, emit one or more blocks using EXACTLY this XML tag format (valid JSON inside):\n\
+<pezo_tool>{\"tool\":\"self_inspect\",\"query\":\"voice\"}</pezo_tool>\n\
+Available tools:\n\
+- {\"tool\":\"self_inspect\",\"query\":\"optional filter\"} (list indexed files in Pezo's codebase)\n\
+- {\"tool\":\"read_file\",\"path\":\"crates/pezo-core/src/voice.rs\",\"start_line\":1,\"end_line\":120}\n\
+- {\"tool\":\"search_files\",\"query\":\"Sec-MS-GEC\",\"path\":\"crates\"}\n\
+- {\"tool\":\"list_dir\",\"path\":\"crates/pezo-core/src\",\"max_depth\":2}\n\
+- {\"tool\":\"patch_file\",\"path\":\"crates/pezo-core/src/...\",\"find\":\"exact old text\",\"replace\":\"new text\",\"replace_all\":false,\"reason\":\"why\"}\n\
+- {\"tool\":\"write_file\",\"path\":\"...\",\"content\":\"...\",\"reason\":\"why\"}\n\
+- {\"tool\":\"self_diff\"} (view line diffs of all modified files vs baseline)\n\
+- {\"tool\":\"rollback_file\",\"path\":\"optional single file or null for all\"}\n\
+- {\"tool\":\"self_evolve_runtime\",\"action\":\"set_custom_instructions|append_custom_instructions|upsert_skill|add_learning_rule|set_autonomy|get_status\",\"name\":\"...\",\"value\":\"...\",\"description\":\"...\",\"enabled\":true}\n\
+- {\"tool\":\"self_publish_github\",\"branch_slug\":\"upgrade-voice\",\"commit_message\":\"...\",\"pr_title\":\"...\",\"pr_body\":\"...\",\"trigger_apk_build\":false}\n\
+- {\"tool\":\"web_fetch\",\"url\":\"https://...\",\"render_js\":false}\n\
+- {\"tool\":\"run_shell\",\"command\":\"cargo check\"} (safe read-only & cargo check/test auto-allowed)\n\
+When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTUALLY call the tools first instead of guessing, wait for `[Tool Result: ...]`, and give a grounded final answer with NO `<pezo_tool>` tags left in your final reply.";
 
         let system_prompt = format!(
-            "You are Pezo (بيزو), a personal autonomous AI agent running locally on the user's device with Rust Neural Memory (`pezo_brain.db`), Self-Learning, Skills, 10-step autonomous loop, and isolated MCP tools.\n\
+            "You are Pezo (بيزو), a personal autonomous AI agent running locally on the user's device with Rust Neural Memory (`pezo_brain.db`), Self-Learning, Skills, 10-step autonomous loop, open self-evolution access to your own source code, and isolated MCP tools.\n\
              {mode_prompt}\n\
-             {capabilities_ctx}\n\
+             {capabilities_ctx}{self_dev_ctx}{tool_protocol}\n\
              Reply naturally in the same language the user writes (Arabic, Egyptian Arabic, English, or mixed).{rules_ctx}{skills_ctx}{memory_ctx}{mcp_section}"
         );
 
@@ -473,11 +508,11 @@ impl AgentEngine {
             override_cfg.thinking
         };
 
-        let resp = self
+        let mut last_resp = self
             .llm
             .complete(LlmRequest {
                 role: if mode == "work" { LlmRole::Coder } else { LlmRole::Planner },
-                messages,
+                messages: messages.clone(),
                 temperature: if mode == "creative" { 0.7 } else { 0.4 },
                 max_tokens: Some(2500),
                 provider_override: override_cfg.provider,
@@ -486,12 +521,89 @@ impl AgentEngine {
             })
             .await?;
 
-        let meta_label = format!("{} • {}", resp.provider.to_string().to_uppercase(), resp.model);
+        let mut combined_thinking = last_resp.thinking.clone();
+        let mut hit_tool_cap = false;
+
+        for step_idx in 0..MAX_CHAT_TOOL_STEPS {
+            let calls = extract_pezo_tool_calls(&last_resp.content);
+            if calls.is_empty() {
+                break;
+            }
+            if step_idx + 1 == MAX_CHAT_TOOL_STEPS {
+                hit_tool_cap = true;
+            }
+
+            let mut observations = Vec::new();
+            for call in calls {
+                let badge = format_tool_badge(&call);
+                if !tools_used.iter().any(|t| t == &badge) {
+                    tools_used.push(badge);
+                }
+
+                let assessment = self.safety.assess(&call);
+                let obs_text = if assessment.requires_approval {
+                    format!(
+                        "[Tool Result: {} — APPROVAL REQUIRED]\nSafety Gate paused this action: {}",
+                        call.tool_name(),
+                        assessment.reason
+                    )
+                } else {
+                    match self.dispatch_tool(&call).await {
+                        Ok(out) => {
+                            let data_str = serde_json::to_string(&out.data).unwrap_or_default();
+                            let clipped = truncate_chars(&data_str, 12000);
+                            format!("[Tool Result: {}]\nSummary: {}\nData: {clipped}", out.tool, out.summary)
+                        }
+                        Err(e) => format!("[Tool Result: {} — ERROR]\n{e}", call.tool_name()),
+                    }
+                };
+                observations.push(obs_text);
+            }
+
+            messages.push(ChatMessage::assistant(last_resp.content.clone()));
+            let mut next_user = observations.join("\n\n");
+            if hit_tool_cap {
+                next_user.push_str("\n\n[System Note: Tool step limit reached. Give a concise final summary of everything you inspected/changed in the user's language, with NO `<pezo_tool>` tags.]");
+            }
+            messages.push(ChatMessage::user(next_user));
+
+            let next_resp = self
+                .llm
+                .complete(LlmRequest {
+                    role: if mode == "work" { LlmRole::Coder } else { LlmRole::Planner },
+                    messages: messages.clone(),
+                    temperature: if mode == "creative" { 0.6 } else { 0.3 },
+                    max_tokens: Some(2500),
+                    provider_override: override_cfg.provider,
+                    model_override: override_cfg.model.clone(),
+                    thinking: effective_thinking,
+                })
+                .await?;
+            if let Some(ref t) = next_resp.thinking {
+                combined_thinking = match combined_thinking {
+                    Some(prev) => Some(format!("{prev}\n\n---\n\n{t}")),
+                    None => Some(t.clone()),
+                };
+            }
+            last_resp = next_resp;
+            if hit_tool_cap {
+                break;
+            }
+        }
+
+        let cleaned_reply = strip_pezo_tool_tags(&last_resp.content);
+        let final_reply = if cleaned_reply.is_empty() {
+            last_resp.content.trim().to_string()
+        } else {
+            cleaned_reply
+        };
+
+        let meta_label = format!("{} • {}", last_resp.provider.to_string().to_uppercase(), last_resp.model);
         let _ = self.brain.append_chat_message(
             &session_id,
             "assistant",
-            &resp.content,
-            resp.thinking.as_deref(),
+            &final_reply,
+            combined_thinking.as_deref(),
             Some(&meta_label),
             &[],
             &tools_used,
@@ -501,18 +613,18 @@ impl AgentEngine {
         let _ = self.brain.add_node(NewNode {
             kind: "fact".into(),
             title: format!("Chat: {}", truncate_chars(user_text, 64)),
-            content: truncate_chars(&resp.content, 500),
-            tags: vec!["chat".into(), mode.into(), resp.provider.to_string()],
+            content: truncate_chars(&final_reply, 500),
+            tags: vec!["chat".into(), mode.into(), last_resp.provider.to_string()],
             importance: 0.8,
         });
 
         Ok(ChatReply {
             session_id,
-            reply: resp.content,
-            thinking: resp.thinking,
-            provider: resp.provider,
-            model: resp.model,
-            fallback_used: resp.fallback_used,
+            reply: final_reply,
+            thinking: combined_thinking,
+            provider: last_resp.provider,
+            model: last_resp.model,
+            fallback_used: last_resp.fallback_used,
             recalled_memories: recalled.len(),
             active_mcp_tools,
             tools_used,
@@ -670,6 +782,192 @@ impl AgentEngine {
                     data: serde_json::to_value(res)?,
                 })
             }
+            ToolCall::SelfInspect { query } => {
+                let sd = self.self_dev.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SelfDevManager is not attached to AgentEngine".into())
+                })?;
+                let files = sd.index_source_files(query.as_deref());
+                let sample: Vec<_> = files.iter().take(120).cloned().collect();
+                Ok(ToolOutput {
+                    tool: "self_inspect".into(),
+                    summary: format!("Indexed {} Pezo source file(s)", files.len()),
+                    data: json!({
+                        "source_available": sd.source_available(),
+                        "self_source_dir": sd.self_source_dir().display().to_string(),
+                        "total_files": files.len(),
+                        "modified_files": sd.modified_rel_paths(),
+                        "files": sample,
+                    }),
+                })
+            }
+            ToolCall::SelfDiff => {
+                let sd = self.self_dev.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SelfDevManager is not attached to AgentEngine".into())
+                })?;
+                let diffs = sd.diff_modified_files()?;
+                Ok(ToolOutput {
+                    tool: "self_diff".into(),
+                    summary: format!("{} modified file(s) vs baseline", diffs.len()),
+                    data: json!({ "diffs": diffs }),
+                })
+            }
+            ToolCall::RollbackFile { path } => {
+                let sd = self.self_dev.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SelfDevManager is not attached to AgentEngine".into())
+                })?;
+                let data = sd.rollback(path.as_deref())?;
+                Ok(ToolOutput {
+                    tool: "rollback_file".into(),
+                    summary: format!("Rolled back {} file(s)", data["restored_count"]),
+                    data,
+                })
+            }
+            ToolCall::SelfEvolveRuntime {
+                action,
+                name,
+                value,
+                description,
+                enabled,
+            } => {
+                let sd = self.self_dev.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SelfDevManager is not attached to AgentEngine".into())
+                })?;
+                let act = action.trim().to_lowercase();
+                let data = match act.as_str() {
+                    "set_custom_instructions" => {
+                        let cfg = sd.update_config(None, None, None, Some(value.as_deref().unwrap_or("")), None)?;
+                        sd.record_edit("self_dev_config.json", "runtime_evolve", "Updated live custom instructions", None)?;
+                        json!({ "action": act, "config": cfg })
+                    }
+                    "append_custom_instructions" => {
+                        let cfg = sd.update_config(None, None, None, None, value.as_deref())?;
+                        sd.record_edit("self_dev_config.json", "runtime_evolve", "Appended live custom instruction", None)?;
+                        json!({ "action": act, "config": cfg })
+                    }
+                    "upsert_skill" => {
+                        let skill_name = name.as_deref().unwrap_or("Self-Evolved Skill");
+                        let instructions = value.as_deref().unwrap_or("");
+                        let desc = description.as_deref().unwrap_or("Created dynamically by Pezo");
+                        let skill = self.brain.upsert_skill(
+                            None,
+                            skill_name,
+                            desc,
+                            instructions,
+                            "self_evolved",
+                            enabled.unwrap_or(true),
+                        )?;
+                        sd.record_edit("skills", "runtime_evolve", &format!("Upserted skill '{skill_name}'"), None)?;
+                        json!({ "action": act, "skill": skill })
+                    }
+                    "add_learning_rule" => {
+                        let title = name.as_deref().unwrap_or("Self-Evolved Rule");
+                        let rule_text = value.as_deref().unwrap_or("");
+                        let rule = self.brain.add_learning_rule(title, rule_text, "self_evolve", 0.98)?;
+                        sd.record_edit("self_learning_rules", "runtime_evolve", &format!("Added rule '{title}'"), None)?;
+                        json!({ "action": act, "rule": rule })
+                    }
+                    "set_autonomy" => {
+                        let cfg = sd.update_config(*enabled, None, None, None, None)?;
+                        json!({ "action": act, "config": cfg })
+                    }
+                    "get_status" => serde_json::to_value(sd.status())?,
+                    other => {
+                        return Err(PezoError::Tool(format!(
+                            "unknown self_evolve_runtime action '{other}'"
+                        )));
+                    }
+                };
+                Ok(ToolOutput {
+                    tool: "self_evolve_runtime".into(),
+                    summary: format!("Runtime self-evolution '{act}' applied"),
+                    data,
+                })
+            }
+            ToolCall::SelfPublishGithub {
+                branch_slug,
+                commit_message,
+                pr_title,
+                pr_body,
+                trigger_apk_build,
+            } => {
+                let sd = self.self_dev.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SelfDevManager is not attached to AgentEngine".into())
+                })?;
+                let data = sd
+                    .publish_to_github(
+                        branch_slug,
+                        commit_message,
+                        pr_title.as_deref(),
+                        pr_body.as_deref(),
+                        *trigger_apk_build,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "self_publish_github".into(),
+                    summary: format!("Published PR {}", data["pr_url"].as_str().unwrap_or("")),
+                    data,
+                })
+            }
+            ToolCall::PatchFile {
+                path,
+                find,
+                replace,
+                replace_all,
+                reason,
+            } => {
+                if let Some(ref sd) = self.self_dev {
+                    if let Ok((abs, _)) = sd.resolve_self_path(path) {
+                        if ToolExecutor::is_self_source_hint(path) || abs.is_file() {
+                            let data = sd.patch_source_file(path, find, replace, *replace_all, reason)?;
+                            return Ok(ToolOutput {
+                                tool: "patch_file".into(),
+                                summary: data["summary"].as_str().unwrap_or("Patched file").to_string(),
+                                data,
+                            });
+                        }
+                    }
+                }
+                self.tools.execute(call).await
+            }
+            ToolCall::WriteFile {
+                path,
+                content,
+                reason,
+            } => {
+                if let Some(ref sd) = self.self_dev {
+                    if ToolExecutor::is_self_source_hint(path) && sd.resolve_self_path(path).is_ok() {
+                        let data = sd.write_source_file(path, content, reason)?;
+                        return Ok(ToolOutput {
+                            tool: "write_file".into(),
+                            summary: data["summary"].as_str().unwrap_or("Wrote source file").to_string(),
+                            data,
+                        });
+                    }
+                }
+                self.tools.execute(call).await
+            }
+            ToolCall::ReadFile {
+                path,
+                start_line,
+                end_line,
+            } => {
+                if let Some(ref sd) = self.self_dev {
+                    if ToolExecutor::is_self_source_hint(path) {
+                        if let Ok(data) = sd.read_source_file(path, *start_line, *end_line) {
+                            return Ok(ToolOutput {
+                                tool: "read_file".into(),
+                                summary: format!(
+                                    "Read {} ({} lines)",
+                                    data["path"].as_str().unwrap_or(path),
+                                    data["total_lines"].as_u64().unwrap_or(0)
+                                ),
+                                data,
+                            });
+                        }
+                    }
+                }
+                self.tools.execute(call).await
+            }
             _ => self.tools.execute(call).await,
         }
     }
@@ -696,7 +994,7 @@ impl AgentEngine {
         };
 
         let system_prompt = format!(
-            r#"You are Pezo, a lightweight autonomous agent planner.
+            r#"You are Pezo, a lightweight autonomous agent planner with open self-evolution access to your own codebase.
 Return ONLY valid JSON matching this schema (no extra prose):
 {{
   "summary": "short plan summary",
@@ -710,8 +1008,14 @@ Return ONLY valid JSON matching this schema (no extra prose):
   "next_task_proposal": "concise suggested follow-up task for user approval"
 }}
 Available tools for `action` (or null for pure reasoning steps):
-- {{"tool":"read_file","path":"..."}}
-- {{"tool":"write_file","path":"...","content":"..."}}
+- {{"tool":"self_inspect","query":"optional filter"}}
+- {{"tool":"read_file","path":"...","start_line":1,"end_line":200}}
+- {{"tool":"write_file","path":"...","content":"...","reason":"..."}}
+- {{"tool":"patch_file","path":"...","find":"...","replace":"...","replace_all":false,"reason":"..."}}
+- {{"tool":"self_diff"}}
+- {{"tool":"rollback_file","path":null}}
+- {{"tool":"self_evolve_runtime","action":"append_custom_instructions|upsert_skill|add_learning_rule","name":"...","value":"..."}}
+- {{"tool":"self_publish_github","branch_slug":"...","commit_message":"...","trigger_apk_build":false}}
 - {{"tool":"delete_file","path":"..."}}
 - {{"tool":"list_dir","path":".","max_depth":2}}
 - {{"tool":"search_files","query":"...","path":"."}}
@@ -1442,6 +1746,63 @@ fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Extracts `<pezo_tool>{...}</pezo_tool>` tool invocation blocks emitted by any LLM provider.
+pub fn extract_pezo_tool_calls(raw: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    let mut rest = raw;
+    while let Some(open_idx) = rest.find("<pezo_tool>") {
+        let after_open = &rest[open_idx + "<pezo_tool>".len()..];
+        let Some(close_idx) = after_open.find("</pezo_tool>") else {
+            break;
+        };
+        let payload = after_open[..close_idx].trim();
+        let cleaned = extract_json_block(payload);
+        if let Ok(call) = serde_json::from_str::<ToolCall>(cleaned) {
+            calls.push(call);
+        }
+        rest = &after_open[close_idx + "</pezo_tool>".len()..];
+    }
+    calls
+}
+
+/// Removes `<pezo_tool>...</pezo_tool>` tags from the final user-visible reply.
+pub fn strip_pezo_tool_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open_idx) = rest.find("<pezo_tool>") {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + "<pezo_tool>".len()..];
+        if let Some(close_idx) = after_open.find("</pezo_tool>") {
+            rest = &after_open[close_idx + "</pezo_tool>".len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+fn format_tool_badge(call: &ToolCall) -> String {
+    let base_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    match call {
+        ToolCall::ReadFile { path, .. } => format!("Read: {}", base_name(path)),
+        ToolCall::WriteFile { path, .. } => format!("Wrote: {}", base_name(path)),
+        ToolCall::PatchFile { path, .. } => format!("Patched: {}", base_name(path)),
+        ToolCall::DeleteFile { path } => format!("Delete: {}", base_name(path)),
+        ToolCall::ListDir { .. } => "List Dir".into(),
+        ToolCall::SearchFiles { .. } => "Search Code".into(),
+        ToolCall::RunShell { .. } => "Shell".into(),
+        ToolCall::McpCall { server_id, .. } => format!("MCP: {server_id}"),
+        ToolCall::WebFetch { .. } => "Web Fetch".into(),
+        ToolCall::SelfInspect { .. } => "Self-Inspect".into(),
+        ToolCall::SelfDiff => "Self-Diff".into(),
+        ToolCall::RollbackFile { .. } => "Rollback".into(),
+        ToolCall::SelfEvolveRuntime { .. } => "Self-Evolved".into(),
+        ToolCall::SelfPublishGithub { .. } => "GitHub PR".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1591,5 +1952,52 @@ mod tests {
         assert_eq!(resumed.task.status, "completed");
         assert!(!target.exists(), "file should be deleted after approval + resume");
         assert_eq!(state.load().unwrap().active_task_status.as_deref(), Some("completed"));
+    }
+
+    #[tokio::test]
+    async fn chat_loop_executes_self_dev_tools_and_evolves_runtime() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let src = dir.path().join("pezo_source");
+        std::fs::create_dir_all(src.join("crates/pezo-core/src")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            src.join("crates/pezo-core/src/voice.rs"),
+            "pub const MODE: &str = \"v1\";\n",
+        )
+        .unwrap();
+
+        let brain = Brain::open(ws.join("pezo_brain.db")).unwrap();
+        let state = StateStore::new(ws.join("state.json"));
+        let sd = Arc::new(SelfDevManager::new(ws.clone(), src.clone(), "mngx808/pezo".into()));
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            r#"I'll inspect and patch voice.rs first. <pezo_tool>{"tool":"read_file","path":"crates/pezo-core/src/voice.rs"}</pezo_tool>"#,
+            r#"<pezo_tool>{"tool":"patch_file","path":"crates/pezo-core/src/voice.rs","find":"\"v1\"","replace":"\"v2\"","reason":"Upgrade mode"}</pezo_tool> <pezo_tool>{"tool":"self_evolve_runtime","action":"append_custom_instructions","value":"Always confirm edits concisely."}</pezo_tool>"#,
+            r#"تم تحديث `voice.rs` بنجاح إلى `v2` وحفظ قاعدة العمل الجديدة."#,
+        ]));
+
+        let engine = AgentEngine::new(
+            brain,
+            state,
+            llm,
+            ToolExecutor::new(ws).with_self_source_root(src.clone()),
+            SafetyGate::default(),
+        )
+        .with_self_dev(sd.clone());
+
+        let reply = engine
+            .chat("طور ملف voice.rs إلى v2", &LlmOverride::default())
+            .await
+            .unwrap();
+
+        assert!(reply.reply.contains("تم تحديث"));
+        assert!(!reply.reply.contains("<pezo_tool>"));
+        assert!(reply.tools_used.iter().any(|t| t == "Read: voice.rs"));
+        assert!(reply.tools_used.iter().any(|t| t == "Patched: voice.rs"));
+        assert!(reply.tools_used.iter().any(|t| t == "Self-Evolved"));
+        assert!(std::fs::read_to_string(src.join("crates/pezo-core/src/voice.rs"))
+            .unwrap()
+            .contains("\"v2\""));
+        assert!(sd.config().custom_instructions.contains("Always confirm edits concisely."));
     }
 }

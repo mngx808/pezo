@@ -34,7 +34,7 @@ class ModelPickerBinder(
     private val onApply: (provider: String, model: String, thinking: String) -> Unit,
 ) {
     private var selectedProvider: String = normalizeProvider(initialProvider)
-    private var selectedModel: String = initialModel.trim().ifEmpty { "gemini-2.5-flash" }
+    private var selectedModel: String = initialModel.trim().ifEmpty { "gemini-3.5-flash-lite" }
     private var selectedThinking: String = normalizeThinking(initialThinking)
     private var allPresets: List<ModelPresetItem> = presets
 
@@ -219,29 +219,30 @@ class ModelPickerBinder(
         }
 
         fun defaultPresets(): List<ModelPresetItem> = listOf(
+            ModelPresetItem("qwen/qwen4-35b-a3b", "Qwen4 35B", "nvidia", true, "Verified"),
+            ModelPresetItem("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning", "nvidia", true, "Fast"),
+            ModelPresetItem("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super VL", "nvidia", true, "Vision"),
+            ModelPresetItem("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Omni", "nvidia", true, "Omni"),
+            ModelPresetItem("nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra 550B", "nvidia", true, "Ultra"),
+            ModelPresetItem("poolside/laguna-xs-2.1", "Laguna XS 2.1", "nvidia", false, "Code"),
+            ModelPresetItem("thinkingmachines/inkling-2-small", "Inkling 2 Small", "nvidia", true, "Think"),
+            ModelPresetItem("thinkingmachines/inkling-2-mini", "Inkling 2 Mini", "nvidia", true, "Mini"),
+            ModelPresetItem("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "gemini", true, "Fast"),
+            ModelPresetItem("gemini-2.5-flash", "Gemini 2.5 Flash", "gemini", true, "Balanced"),
+            ModelPresetItem("gemini-2.5-pro", "Gemini 2.5 Pro", "gemini", true, "Best"),
+            ModelPresetItem("openai/gpt-oss-120b", "GPT-OSS 120B", "groq", true, "Ultra-Fast"),
+            ModelPresetItem("qwen/qwen3.8-27b", "Groq Qwen 3.8 27B", "groq", true, "Think"),
+            ModelPresetItem("llama-3.3-70b-versatile", "Groq Llama 3.3 70B", "groq", false, "Fast"),
             ModelPresetItem("anthropic/claude-sonnet-4", "Claude Sonnet 4 (OR)", "openrouter", true, "Flagship"),
             ModelPresetItem("openai/gpt-4.1", "GPT-4.1 (OR)", "openrouter", false, "OpenAI"),
             ModelPresetItem("deepseek/deepseek-r1:free", "DeepSeek R1 Free (OR)", "openrouter", true, "Free"),
             ModelPresetItem("google/gemini-2.5-pro", "Gemini 2.5 Pro (OR)", "openrouter", true, "Google"),
-            ModelPresetItem("gemini-2.5-flash", "Gemini 2.5 Flash", "gemini", true, "Fast"),
-            ModelPresetItem("gemini-2.5-pro", "Gemini 2.5 Pro", "gemini", true, "Best"),
-            ModelPresetItem("gemini-2.0-flash", "Gemini 2.0 Flash", "gemini", false, "Lite"),
             ModelPresetItem("gpt-4.1", "GPT-4.1", "openai", false, "Flagship"),
             ModelPresetItem("gpt-4.1-mini", "GPT-4.1 Mini", "openai", false, "Fast"),
             ModelPresetItem("o4-mini", "OpenAI o4-mini", "openai", true, "Reason"),
             ModelPresetItem("claude-sonnet-4-20250514", "Claude Sonnet 4", "anthropic", true, "Claude"),
             ModelPresetItem("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet", "anthropic", true, "Think"),
             ModelPresetItem("claude-3-5-haiku-20241022", "Claude 3.5 Haiku", "anthropic", false, "Fast"),
-            ModelPresetItem("nvidia/llama-3.3-nemotron-super-49b-v1.5", "Nemotron Super 49B", "nvidia", true, "NVIDIA"),
-            ModelPresetItem("moonshotai/kimi-k2-thinking", "Kimi K2 Thinking", "nvidia", true, "Kimi"),
-            ModelPresetItem("z-ai/glm4.7", "GLM 4.7", "nvidia", true, "GLM"),
-            ModelPresetItem("minimaxai/minimax-m2", "MiniMax M2", "nvidia", true, "MiniMax"),
-            ModelPresetItem("deepseek-ai/deepseek-r1", "DeepSeek R1", "nvidia", true, "Reason"),
-            ModelPresetItem("qwen/qwen2.5-coder-32b-instruct", "Qwen 2.5 Coder 32B", "nvidia", false, "Code"),
-            ModelPresetItem("meta/llama-3.3-70b-instruct", "Llama 3.3 70B", "nvidia", false, "General"),
-            ModelPresetItem("llama-3.3-70b-versatile", "Groq Llama 3.3 70B", "groq", false, "Ultra-Fast"),
-            ModelPresetItem("qwen/qwen3-32b", "Groq Qwen 3 32B", "groq", true, "Think"),
-            ModelPresetItem("deepseek-r1-distill-llama-70b", "Groq DeepSeek R1 70B", "groq", true, "Reason"),
             ModelPresetItem("grok-3-mini", "Grok 3 Mini", "xai", true, "xAI"),
             ModelPresetItem("grok-3", "Grok 3", "xai", false, "xAI"),
         )

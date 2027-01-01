@@ -203,7 +203,7 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             supports_thinking: false,
             badge: "Fast".into(),
         },
-        // NVIDIA NIM (Verified live 2026 chat, reasoning, coding & omni vision models)
+        // NVIDIA NIM (Verified live chat, reasoning, coding & vision models)
         ModelPreset {
             id: "qwen/qwen4-35b-a3b".into(),
             label: "Qwen4 35B".into(),
@@ -212,18 +212,25 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             badge: "Arabic • Think".into(),
         },
         ModelPreset {
-            id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".into(),
-            label: "Nemotron 3 Omni".into(),
-            provider: ProviderKind::NvidiaNim,
-            supports_thinking: true,
-            badge: "Vision • Think".into(),
-        },
-        ModelPreset {
             id: "nvidia/nemotron-3.5-lightning-30b-a3b".into(),
             label: "Nemotron 3.5 Lightning".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
             badge: "Fast • Think".into(),
+        },
+        ModelPreset {
+            id: "nvidia/nemotron-3.5-super-vl-120b-a12b".into(),
+            label: "Nemotron 3.5 Super VL 120B".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Vision • Flagship".into(),
+        },
+        ModelPreset {
+            id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".into(),
+            label: "Nemotron 3 Omni".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Vision • Think".into(),
         },
         ModelPreset {
             id: "nvidia/nemotron-3-ultra-550b-a55b".into(),
@@ -240,11 +247,18 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             badge: "Fast Coding".into(),
         },
         ModelPreset {
+            id: "thinkingmachines/inkling-2-small".into(),
+            label: "Inkling 2 Small".into(),
+            provider: ProviderKind::NvidiaNim,
+            supports_thinking: true,
+            badge: "Reasoning".into(),
+        },
+        ModelPreset {
             id: "thinkingmachines/inkling-2-mini".into(),
             label: "Inkling 2 Mini".into(),
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
-            badge: "Reasoning".into(),
+            badge: "Fast Reason".into(),
         },
         ModelPreset {
             id: "moonshotai/kimi-k3.1-pro".into(),
@@ -252,13 +266,6 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
             provider: ProviderKind::NvidiaNim,
             supports_thinking: true,
             badge: "Kimi • Think".into(),
-        },
-        ModelPreset {
-            id: "z-ai/glm-5.3-flash".into(),
-            label: "GLM 5.3 Flash".into(),
-            provider: ProviderKind::NvidiaNim,
-            supports_thinking: true,
-            badge: "GLM • Think".into(),
         },
         ModelPreset {
             id: "minimaxai/minimax-m3.1-flash".into(),
@@ -514,13 +521,13 @@ pub fn chat_model_priority(model_id: &str) -> u16 {
     let m = model_id.to_lowercase();
     if m.contains("qwen4") || m.contains("claude-sonnet-4") || m.contains("gemini-3.5") || m.contains("gpt-oss-120b") {
         10
-    } else if m.contains("nemotron-3-nano-omni") || m.contains("nemotron-3.5-lightning") || m.contains("gpt-4.1") || m.contains("gemini-3") {
+    } else if m.contains("nemotron-3.5-super-vl") || m.contains("nemotron-3-nano-omni") || m.contains("nemotron-3.5-lightning") || m.contains("gpt-4.1") || m.contains("gemini-3") {
         15
     } else if m.contains("nemotron-3-ultra") || m.contains("qwen3.8") || m.contains("claude-opus-4") || m.contains("o4-mini") {
         20
     } else if m.contains("kimi-k3") || m.contains("kimi-k2") || m.contains("deepseek-r1") || m.contains("deepseek-v3") {
         25
-    } else if m.contains("glm-5") || m.contains("minimax-m3") || m.contains("poolside/laguna") || m.contains("inkling") {
+    } else if m.contains("glm-5") || m.contains("minimax-m3") || m.contains("poolside/laguna") || m.contains("inkling-2-small") || m.contains("inkling") {
         30
     } else if m.contains("gpt-oss-20b") || m.contains("allam-2") || m.contains("gemini-2.5") || m.contains("grok-3") {
         35
@@ -635,6 +642,9 @@ pub trait LlmClient: Send + Sync {
         ))
     }
 
+    /// Notifies the router whenever keys are saved or deleted via `/config/keys`.
+    fn on_keys_updated(&self, _updates: &std::collections::HashMap<String, String>) {}
+
     /// Human-readable inventory of all configured keys & live capabilities so Pezo is self-aware.
     fn capability_summary(&self) -> String {
         let active: Vec<String> = self
@@ -666,6 +676,8 @@ pub struct MultiLlmRouter {
     xai: ProviderConfig,
     custom: ProviderConfig,
     verified_cache: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ProviderKind, Vec<PulseModelEntry>>>>,
+    deleted_keys: std::sync::Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    live_overrides: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, String>>>,
 }
 
 impl MultiLlmRouter {
@@ -686,6 +698,8 @@ impl MultiLlmRouter {
             xai: config.xai.clone(),
             custom: config.custom.clone(),
             verified_cache: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            deleted_keys: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
+            live_overrides: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         })
     }
 
@@ -786,17 +800,31 @@ impl MultiLlmRouter {
             ProviderKind::Mock => None,
         };
 
-        env_name
-            .and_then(|name| std::env::var(name).ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                cfg.api_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|k| !k.is_empty())
-                    .map(str::to_string)
-            })
+        let env_str = env_name?;
+        if let Ok(del) = self.deleted_keys.read() {
+            if del.contains(env_str) {
+                return None;
+            }
+        }
+        if let Ok(overrides) = self.live_overrides.read() {
+            if let Some(val) = overrides.get(env_str) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        if let Ok(live) = std::env::var(env_str) {
+            let trimmed = live.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        cfg.api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
     }
 
     async fn call_anthropic(
@@ -1019,9 +1047,13 @@ impl MultiLlmRouter {
             "messages": serialized_messages,
             "temperature": request.temperature,
         });
-        if let Some(mt) = request.max_tokens {
-            body["max_tokens"] = json!(mt);
-        }
+        let effective_max_tokens = match request.thinking {
+            ThinkingEffort::High => request.max_tokens.unwrap_or(8192).max(8192),
+            ThinkingEffort::Medium => request.max_tokens.unwrap_or(4096).max(4096),
+            ThinkingEffort::Low => request.max_tokens.unwrap_or(2500).max(2500),
+            ThinkingEffort::Off => request.max_tokens.unwrap_or(2048),
+        };
+        body["max_tokens"] = json!(effective_max_tokens);
 
         // Wire Thinking / Reasoning Effort only when requested & compatible.
         let mut sent_extra_reasoning = false;
@@ -1053,13 +1085,16 @@ impl MultiLlmRouter {
                     body["chat_template_kwargs"] = json!({ "thinking": false });
                     sent_extra_reasoning = true;
                 }
-                (ProviderKind::NvidiaNim, effort) => {
+                (ProviderKind::NvidiaNim, _effort) => {
+                    // NVIDIA NIM rejects `reasoning_effort` with HTTP 400 on models like qwen4-35b-a3b;
+                    // use only `chat_template_kwargs: { thinking: true }`.
                     body["chat_template_kwargs"] = json!({ "thinking": true });
-                    body["reasoning_effort"] = json!(effort.as_str());
                     sent_extra_reasoning = true;
                 }
                 _ => {}
             }
+        } else if kind == ProviderKind::NvidiaNim {
+            body["chat_template_kwargs"] = json!({ "thinking": false });
         }
 
         let mut req_builder = self.http.post(&url).bearer_auth(api_key);
@@ -1116,6 +1151,13 @@ impl MultiLlmRouter {
 
         let (clean_content, inline_thinking) = extract_think_tags(&raw_content);
         let thinking = explicit_reasoning.or(inline_thinking);
+
+        if clean_content.trim().is_empty() && thinking.is_some() && include_reasoning_kwargs {
+            warn!(provider = %kind, model = %model, "Reasoning model exhausted output before final content; retrying with thinking disabled");
+            if let Ok(retried) = Box::pin(self.call_openai_compat(kind, base_url, api_key, model, request, false)).await {
+                return Ok((retried.0, thinking.or(retried.1), retried.2));
+            }
+        }
 
         if clean_content.trim().is_empty() && thinking.is_none() {
             return Err(PezoError::Llm(format!("{kind} returned empty completion")));
@@ -1462,7 +1504,14 @@ impl LlmClient for MultiLlmRouter {
                     let is_model_missing = err_str.contains("404")
                         || err_str.contains("no longer available")
                         || err_str.contains("model_not_found")
-                        || err_str.contains("not found");
+                        || err_str.contains("not found")
+                        || err_str.contains("DEGRADED")
+                        || err_str.contains("[400")
+                        || err_str.contains("[500")
+                        || err_str.contains("[502")
+                        || err_str.contains("[503")
+                        || err_str.contains("[504")
+                        || err_str.contains("timed out");
                     if is_model_missing {
                         warn!(provider = %kind, error = %err_str, "Model unavailable; self-healing with live key scan");
                         let replacement = match self.cached_working_model(*kind, has_images) {
@@ -1534,6 +1583,24 @@ impl LlmClient for MultiLlmRouter {
             .collect()
     }
 
+    fn on_keys_updated(&self, updates: &std::collections::HashMap<String, String>) {
+        if let Ok(mut cache) = self.verified_cache.write() {
+            cache.clear();
+        }
+        if let (Ok(mut del), Ok(mut overrides)) = (self.deleted_keys.write(), self.live_overrides.write()) {
+            for (k, v) in updates {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    del.insert(k.clone());
+                    overrides.remove(k);
+                } else {
+                    del.remove(k);
+                    overrides.insert(k.clone(), trimmed.to_string());
+                }
+            }
+        }
+    }
+
     async fn test_provider(
         &self,
         provider: ProviderKind,
@@ -1586,11 +1653,29 @@ impl LlmClient for MultiLlmRouter {
                 let status = resp.status();
                 let latency_ms = start.elapsed().as_millis() as u64;
                 if status.is_success() {
+                    let parsed: Value = resp.json().await.unwrap_or(Value::Null);
+                    let chat_count = parsed["data"]
+                        .as_array()
+                        .or_else(|| parsed["models"].as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    item["id"].as_str().or_else(|| item["name"].as_str())
+                                })
+                                .filter(|id| is_chat_capable_model(id))
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let message = if chat_count > 0 {
+                        format!("Connected ({chat_count} models • {latency_ms}ms)")
+                    } else {
+                        format!("Connected ({latency_ms}ms)")
+                    };
                     ProviderTestResult {
                         ok: true,
                         provider: provider.to_string(),
                         latency_ms,
-                        message: format!("Connected ({latency_ms}ms)"),
+                        message,
                     }
                 } else {
                     let preview: String = resp
@@ -1978,6 +2063,46 @@ mod tests {
         assert_eq!(
             resp.thinking.as_deref(),
             Some("Reasoning in Claude extended thinking")
+        );
+    }
+
+    #[test]
+    fn on_keys_updated_clears_cache_and_blocks_deleted_startup_key() {
+        let mut cfg = PezoConfig::for_paths("test.db".into(), "state.json".into(), ".".into());
+        cfg.nvidia.api_key = Some("startup-nv-key".into());
+        let router = MultiLlmRouter::from_config(&cfg).unwrap();
+
+        assert!(router.resolve_provider_key(ProviderKind::NvidiaNim, &cfg.nvidia).is_some());
+        router.verified_cache.write().unwrap().insert(
+            ProviderKind::NvidiaNim,
+            vec![PulseModelEntry {
+                id: "qwen/qwen4-35b-a3b".into(),
+                label: "Qwen4".into(),
+                provider: ProviderKind::NvidiaNim,
+                provider_label: "NVIDIA".into(),
+                latency_ms: 100,
+                live: true,
+                supports_vision: false,
+                supports_pdf: false,
+                thinking_levels: vec!["off".into()],
+                badge: "Fast".into(),
+            }],
+        );
+        assert!(router.cached_working_model(ProviderKind::NvidiaNim, false).is_some());
+
+        let mut del = std::collections::HashMap::new();
+        del.insert("NVIDIA_API_KEY".into(), String::new());
+        router.on_keys_updated(&del);
+
+        assert!(router.cached_working_model(ProviderKind::NvidiaNim, false).is_none());
+        assert!(router.resolve_provider_key(ProviderKind::NvidiaNim, &cfg.nvidia).is_none());
+
+        let mut restore = std::collections::HashMap::new();
+        restore.insert("NVIDIA_API_KEY".into(), "new-live-key".into());
+        router.on_keys_updated(&restore);
+        assert_eq!(
+            router.resolve_provider_key(ProviderKind::NvidiaNim, &cfg.nvidia).as_deref(),
+            Some("new-live-key")
         );
     }
 }

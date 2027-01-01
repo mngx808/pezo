@@ -22,6 +22,7 @@ android/.gradle/
 android/.kotlin/
 android/build/
 android/app/build/
+android/app/src/main/assets/pezo_self_source.zip
 android/local.properties
 *.apk
 *.aab

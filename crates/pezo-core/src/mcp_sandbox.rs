@@ -614,10 +614,35 @@ impl McpSandboxManager {
             if !spec.entry.allow_network {
                 c.arg("--unshare-net");
             }
-            for ro_dir in ["/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf"] {
+            for ro_dir in ["/usr", "/bin", "/lib", "/lib64", "/opt", "/etc/ssl", "/etc/resolv.conf"] {
                 if Path::new(ro_dir).exists() {
                     c.arg("--ro-bind").arg(ro_dir).arg(ro_dir);
                 }
+            }
+            let mut extra_ro = std::collections::BTreeSet::new();
+            let prog_path = Path::new(program);
+            if prog_path.is_absolute() && prog_path.exists() {
+                if let Some(parent) = prog_path.parent() {
+                    if !parent.starts_with(&sandbox_dir) && parent != Path::new("/") {
+                        extra_ro.insert(parent.to_path_buf());
+                    }
+                }
+            }
+            for arg in &spec.entry.args {
+                let p = Path::new(arg);
+                if p.is_absolute() && p.exists() && !p.starts_with(&sandbox_dir) {
+                    let target = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+                    if target != Path::new("/") {
+                        extra_ro.insert(target.to_path_buf());
+                    }
+                }
+            }
+            for dir in extra_ro {
+                let dir_s = dir.to_string_lossy();
+                if matches!(dir_s.as_ref(), "/usr" | "/bin" | "/lib" | "/lib64" | "/opt" | "/etc/ssl") {
+                    continue;
+                }
+                c.arg("--ro-bind").arg(&dir).arg(&dir);
             }
             c.arg("--proc")
                 .arg("/proc")

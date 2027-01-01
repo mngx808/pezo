@@ -502,6 +502,133 @@
                     </LinearLayout>
                 </HorizontalScrollView>
 
+                <!-- Live Dictation / Voice Clip Recording Bar (shown while recording) -->
+                <LinearLayout
+                    android:id="@+id/voiceRecordingBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_key_input"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="8dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:id="@+id/viewRecDot"
+                            android:layout_width="8dp"
+                            android:layout_height="8dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_icon_circle"
+                            android:backgroundTint="@color/pezo_danger" />
+
+                        <TextView
+                            android:id="@+id/tvRecTimer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text="00:00"
+                            android:textColor="@color/pezo_text_primary"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvRecStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:text="Listening…"
+                            android:textColor="@color/pezo_accent"
+                            android:textSize="11sp" />
+
+                        <com.pezo.agent.voice.LiveWaveformView
+                            android:id="@+id/liveWaveformView"
+                            android:layout_width="0dp"
+                            android:layout_height="26dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1" />
+
+                        <TextView
+                            android:id="@+id/btnVoiceModeChip"
+                            android:layout_width="wrap_content"
+                            android:layout_height="24dp"
+                            android:background="@drawable/bg_pill_teal"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="8dp"
+                            android:text="Live • ar-EG"
+                            android:textColor="@color/pezo_accent"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageButton
+                            android:id="@+id/btnRecCancel"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:background="@drawable/bg_icon_circle_muted"
+                            android:contentDescription="Cancel recording"
+                            android:padding="8dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_close"
+                            app:tint="@color/pezo_danger" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+
+                        <ImageButton
+                            android:id="@+id/btnRecPauseResume"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="8dp"
+                            android:background="@drawable/bg_icon_circle_muted"
+                            android:contentDescription="Pause or resume recording"
+                            android:padding="8dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_pause"
+                            app:tint="@color/pezo_gold" />
+
+                        <ImageButton
+                            android:id="@+id/btnRecDone"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="8dp"
+                            android:background="@drawable/bg_icon_circle_muted"
+                            android:contentDescription="Stop and keep text"
+                            android:padding="8dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_check"
+                            app:tint="@color/pezo_accent" />
+
+                        <ImageButton
+                            android:id="@+id/btnRecSend"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:background="@drawable/bg_icon_circle"
+                            android:contentDescription="Stop and send"
+                            android:padding="8dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_send"
+                            app:tint="#FFFFFF" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Tier 2: + Attach | Full-width Ask Pezo | Mic | Send -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -601,7 +728,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Pezo v0.6"
+                    android:text="Pezo v0.7"
                     android:textColor="@color/pezo_text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />
@@ -782,6 +909,32 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Skills &amp; Settings"
+                android:textColor="@color/pezo_text_primary"
+                android:textSize="13.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navSelfDev"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_cat_code"
+                app:tint="@color/pezo_accent" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Self-Evolution &amp; Code Lab"
                 android:textColor="@color/pezo_text_primary"
                 android:textSize="13.5sp" />
         </LinearLayout>

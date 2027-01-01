@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,12 +16,15 @@ use crate::config::PezoConfig;
 use crate::error::{PezoError, Result};
 
 const EDGE_TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const EDGE_SEC_MS_GEC_VERSION: &str = "1-143.0.3650.75";
+const EDGE_SEC_MS_GEC_VERSION: &str = "2-143.0.3650.75";
+const EDGE_TOKEN_PREFIX: &str = "Copyright (C) Microsoft Corporation. All rights reserved.";
 const EDGE_WS_BASE: &str =
     "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
+const MAX_EDGE_CHUNK_CHARS: usize = 1600;
 
 pub const DEFAULT_AR_EG_FEMALE_VOICE: &str = "ar-EG-SalmaNeural";
 pub const DEFAULT_AR_EG_MALE_VOICE: &str = "ar-EG-ShakirNeural";
+pub const DEFAULT_EN_US_FEMALE_VOICE: &str = "en-US-AriaNeural";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,13 +94,15 @@ pub struct SttResult {
 pub struct VoiceStatus {
     pub default_tts_voice: String,
     pub edge_neural_enabled: bool,
+    pub edge_token_scheme: String,
     pub gemini_voice_configured: bool,
     pub groq_whisper_configured: bool,
     pub supported_default_voices: Vec<String>,
 }
 
 /// Lightweight bilingual (Arabic + English) Voice Engine with zero local model bloat:
-/// - TTS: Microsoft Edge Neural TTS (`ar-EG-SalmaNeural` / `ar-EG-ShakirNeural`) -> Gemini TTS fallback
+/// - TTS: Microsoft Edge Neural TTS (`Sec-MS-GEC` V2, `ar-EG-SalmaNeural` / `en-US-AriaNeural`)
+///   with clock-skew retry, Markdown/code cleaning, long-text chunking -> Gemini TTS fallback
 /// - STT: Gemini API audio transcription -> Groq Whisper fallback
 #[derive(Clone)]
 pub struct VoiceEngine {
@@ -140,30 +145,30 @@ impl VoiceEngine {
     }
 
     fn resolve_gemini_key(&self) -> Option<String> {
-        self.gemini_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_string)
+        std::env::var("GEMINI_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .or_else(|| {
-                std::env::var("GEMINI_API_KEY")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                self.gemini_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
             })
     }
 
     fn resolve_groq_key(&self) -> Option<String> {
-        self.groq_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_string)
+        std::env::var("GROQ_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .or_else(|| {
-                std::env::var("GROQ_API_KEY")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                self.groq_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
             })
     }
 
@@ -171,61 +176,92 @@ impl VoiceEngine {
         VoiceStatus {
             default_tts_voice: self.default_tts_voice.clone(),
             edge_neural_enabled: true,
+            edge_token_scheme: EDGE_SEC_MS_GEC_VERSION.to_string(),
             gemini_voice_configured: self.resolve_gemini_key().is_some(),
             groq_whisper_configured: self.resolve_groq_key().is_some(),
             supported_default_voices: vec![
                 DEFAULT_AR_EG_FEMALE_VOICE.to_string(),
                 DEFAULT_AR_EG_MALE_VOICE.to_string(),
-                "en-US-AriaNeural".to_string(),
+                DEFAULT_EN_US_FEMALE_VOICE.to_string(),
                 "en-US-GuyNeural".to_string(),
             ],
         }
     }
 
-    /// Synthesizes Arabic/English speech using Microsoft Edge Neural TTS with automatic Gemini TTS fallback.
+    /// Synthesizes Arabic/English speech using Microsoft Edge Neural TTS (V2 DRM token)
+    /// with Markdown cleaning, automatic language voice selection, chunking, and Gemini TTS fallback.
     pub async fn synthesize(&self, req: &TtsRequest) -> Result<TtsResult> {
-        let text = req.text.trim();
+        let cleaned = clean_text_for_speech(&req.text);
+        let text = if cleaned.is_empty() {
+            req.text.trim().to_string()
+        } else {
+            cleaned
+        };
         if text.is_empty() {
             return Err(PezoError::Voice("TTS text cannot be empty".into()));
         }
 
-        let voice = req
-            .voice
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or(&self.default_tts_voice)
-            .to_string();
-
-        match self.synthesize_edge_neural(text, &voice, &req.rate, &req.pitch).await {
-            Ok(audio_bytes) => {
-                info!(provider = "edge_neural", %voice, bytes = audio_bytes.len(), "TTS succeeded");
-                Ok(TtsResult {
-                    audio_bytes,
-                    content_type: "audio/mpeg".to_string(),
-                    provider: VoiceProvider::EdgeNeural,
-                    voice,
-                    fallback_used: false,
-                })
-            }
-            Err(edge_err) => {
-                warn!(error = %edge_err, "Edge Neural TTS failed; attempting Gemini TTS fallback");
-                match self.synthesize_gemini_tts(text).await {
-                    Ok((audio_bytes, content_type)) => {
-                        info!(provider = "gemini_tts", bytes = audio_bytes.len(), "Gemini TTS fallback succeeded");
-                        Ok(TtsResult {
-                            audio_bytes,
-                            content_type,
-                            provider: VoiceProvider::GeminiTts,
-                            voice: self.gemini_tts_voice.clone(),
-                            fallback_used: true,
-                        })
-                    }
-                    Err(gemini_err) => Err(PezoError::Voice(format!(
-                        "all TTS providers failed: edge_neural=({edge_err}) | gemini_tts=({gemini_err})"
-                    ))),
+        let has_arabic = text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+        let voice = match req.voice.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) if !v.eq_ignore_ascii_case("auto") => v.to_string(),
+            _ => {
+                if has_arabic {
+                    self.default_tts_voice.clone()
+                } else {
+                    DEFAULT_EN_US_FEMALE_VOICE.to_string()
                 }
             }
+        };
+
+        let chunks = split_speech_chunks(&text, MAX_EDGE_CHUNK_CHARS);
+        let mut combined_audio = Vec::new();
+        let mut edge_failure: Option<PezoError> = None;
+        for chunk in &chunks {
+            match self
+                .synthesize_edge_neural(chunk, &voice, &req.rate, &req.pitch)
+                .await
+            {
+                Ok(bytes) => combined_audio.extend_from_slice(&bytes),
+                Err(err) => {
+                    edge_failure = Some(err);
+                    break;
+                }
+            }
+        }
+
+        if edge_failure.is_none() && !combined_audio.is_empty() {
+            info!(
+                provider = "edge_neural",
+                %voice,
+                chunks = chunks.len(),
+                bytes = combined_audio.len(),
+                "TTS succeeded"
+            );
+            return Ok(TtsResult {
+                audio_bytes: combined_audio,
+                content_type: "audio/mpeg".to_string(),
+                provider: VoiceProvider::EdgeNeural,
+                voice,
+                fallback_used: false,
+            });
+        }
+
+        let edge_err = edge_failure.unwrap_or_else(|| PezoError::Voice("Edge TTS returned 0 bytes".into()));
+        warn!(error = %edge_err, "Edge Neural TTS failed; attempting Gemini TTS fallback");
+        match self.synthesize_gemini_tts(&text).await {
+            Ok((audio_bytes, content_type)) => {
+                info!(provider = "gemini_tts", bytes = audio_bytes.len(), "Gemini TTS fallback succeeded");
+                Ok(TtsResult {
+                    audio_bytes,
+                    content_type,
+                    provider: VoiceProvider::GeminiTts,
+                    voice: self.gemini_tts_voice.clone(),
+                    fallback_used: true,
+                })
+            }
+            Err(gemini_err) => Err(PezoError::Voice(format!(
+                "all TTS providers failed: edge_neural=({edge_err}) | gemini_tts=({gemini_err})"
+            ))),
         }
     }
 
@@ -282,28 +318,25 @@ impl VoiceEngine {
         )))
     }
 
-    async fn synthesize_edge_neural(
-        &self,
-        text: &str,
-        voice: &str,
-        rate: &str,
-        pitch: &str,
-    ) -> Result<Vec<u8>> {
+    async fn connect_edge_ws(&self, unix_secs: u64) -> std::result::Result<(
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        String,
+    ), (PezoError, Option<i64>)> {
         let conn_id = Uuid::new_v4().simple().to_string();
         let muid = Uuid::new_v4().simple().to_string().to_uppercase();
-        let gec = generate_sec_ms_gec(current_unix_secs());
+        let gec = generate_sec_ms_gec(unix_secs);
         let gec_version = std::env::var("PEZO_EDGE_SEC_MS_GEC_VERSION")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| EDGE_SEC_MS_GEC_VERSION.to_string());
         let ws_url = format!(
-            "{}?TrustedClientToken={}&Sec-MS-GEC={}&Sec-MS-GEC-Version={}&ConnectionId={}",
-            self.edge_ws_base, EDGE_TRUSTED_CLIENT_TOKEN, gec, gec_version, conn_id
+            "{}?TrustedClientToken={}&ConnectionId={}&Sec-MS-GEC={}&Sec-MS-GEC-Version={}",
+            self.edge_ws_base, EDGE_TRUSTED_CLIENT_TOKEN, conn_id, gec, gec_version
         );
 
         let mut request = ws_url
             .into_client_request()
-            .map_err(|e| PezoError::Voice(format!("invalid Edge TTS WS URL: {e}")))?;
+            .map_err(|e| (PezoError::Voice(format!("invalid Edge TTS WS URL: {e}")), None))?;
 
         let headers = request.headers_mut();
         headers.insert(
@@ -316,18 +349,59 @@ impl VoiceEngine {
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
             ),
         );
+        headers.insert(
+            "Accept-Encoding",
+            HeaderValue::from_static("gzip, deflate, br, zstd"),
+        );
+        headers.insert(
+            "Accept-Language",
+            HeaderValue::from_static("en-US,en;q=0.9"),
+        );
         if let Ok(cookie_val) = HeaderValue::from_str(&format!("muid={muid};")) {
             headers.insert("Cookie", cookie_val);
         }
         headers.insert("Pragma", HeaderValue::from_static("no-cache"));
         headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
 
-        let (mut ws, _) = tokio::time::timeout(self.timeout, tokio_tungstenite::connect_async(request))
-            .await
-            .map_err(|_| PezoError::Voice("Edge TTS WebSocket connect timed out".into()))?
-            .map_err(|e| PezoError::Voice(format!("Edge TTS WebSocket connect failed: {e}")))?;
+        match tokio::time::timeout(self.timeout, tokio_tungstenite::connect_async(request)).await {
+            Ok(Ok((ws, _))) => Ok((ws, conn_id)),
+            Ok(Err(e)) => {
+                let mut skew: Option<i64> = None;
+                if let tokio_tungstenite::tungstenite::Error::Http(ref resp) = e {
+                    if resp.status().as_u16() == 403 {
+                        if let Some(date_hdr) = resp.headers().get("date").and_then(|v| v.to_str().ok()) {
+                            if let Ok(server_dt) = DateTime::parse_from_rfc2822(date_hdr) {
+                                let server_secs = server_dt.timestamp();
+                                skew = Some(server_secs - (unix_secs as i64));
+                            }
+                        }
+                    }
+                }
+                Err((PezoError::Voice(format!("Edge TTS WebSocket connect failed: {e}")), skew))
+            }
+            Err(_) => Err((PezoError::Voice("Edge TTS WebSocket connect timed out".into()), None)),
+        }
+    }
 
-        let timestamp = Utc::now().format("%a %b %d %Y %H:%M:%S GMT+0000 (Coordinated Universal Time)").to_string();
+    async fn synthesize_edge_neural(
+        &self,
+        text: &str,
+        voice: &str,
+        rate: &str,
+        pitch: &str,
+    ) -> Result<Vec<u8>> {
+        let now_secs = current_unix_secs();
+        let (mut ws, conn_id) = match self.connect_edge_ws(now_secs).await {
+            Ok(pair) => pair,
+            Err((err, Some(skew))) if skew.abs() > 1 => {
+                let adjusted = (now_secs as i64 + skew).max(0) as u64;
+                warn!(skew_secs = skew, "Edge TTS 403 clock skew detected; retrying once with server time");
+                self.connect_edge_ws(adjusted).await.map_err(|(e2, _)| e2).or(Err(err))?
+            }
+            Err((err, _)) => return Err(err),
+        };
+
+        let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
         let speech_config = format!(
             "X-Timestamp:{timestamp}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{{\"context\":{{\"synthesis\":{{\"audio\":{{\"metadataoptions\":{{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}}}}}"
@@ -339,10 +413,10 @@ impl VoiceEngine {
         let lang = voice_locale(voice);
         let escaped_text = xml_escape(text);
         let escaped_voice = xml_escape(voice);
-        let escaped_rate = xml_escape(rate);
-        let escaped_pitch = xml_escape(pitch);
+        let escaped_rate = xml_escape(normalize_signed_param(rate, "0%"));
+        let escaped_pitch = xml_escape(normalize_signed_param(pitch, "0Hz"));
         let ssml_msg = format!(
-            "X-RequestId:{conn_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{timestamp}Z\r\nPath:ssml\r\n\r\n<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{lang}'><voice name='{escaped_voice}'><prosody pitch='{escaped_pitch}' rate='{escaped_rate}' volume='+0%'>{escaped_text}</prosody></voice></speak>"
+            "X-RequestId:{conn_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{timestamp}\r\nPath:ssml\r\n\r\n<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{lang}'><voice name='{escaped_voice}'><prosody pitch='{escaped_pitch}' rate='{escaped_rate}' volume='+0%'>{escaped_text}</prosody></voice></speak>"
         );
         ws.send(Message::Text(ssml_msg.into()))
             .await
@@ -588,19 +662,214 @@ fn current_unix_secs() -> u64 {
         .as_secs()
 }
 
-/// Generates Microsoft Edge ReadAloud `Sec-MS-GEC` SHA-256 token (5-minute Windows FILETIME window).
+fn swap_term(word: u32, key: u32, abc: [u32; 3]) -> u32 {
+    let sum = word.wrapping_mul(key).wrapping_add(word.rotate_left(16).wrapping_mul(abc[0]));
+    let prod = sum.rotate_left(16).wrapping_mul(abc[1]);
+    prod.rotate_left(16).wrapping_mul(abc[2]).wrapping_add(prod)
+}
+
+fn mix_term(mut value: u32, mults: [u32; 4]) -> u32 {
+    for m in mults {
+        value = value.rotate_left(16).wrapping_mul(m);
+    }
+    value
+}
+
+fn sec_ms_gec_v2_checksum(message: &[u8], digest: &[u8]) -> [u8; 8] {
+    let first_key = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]) | 1;
+    let second_key = u32::from_le_bytes([digest[4], digest[5], digest[6], digest[7]]) | 1;
+    let pad_len = message.len().div_ceil(8) * 8;
+    let mut padded = Vec::with_capacity(pad_len);
+    padded.extend_from_slice(message);
+    padded.resize(pad_len, 0);
+
+    let mut swap_sum = 0u32;
+    let mut last_swap = 0u32;
+    let mut mix = 0u32;
+    let mut mix_sum = 0u32;
+
+    for chunk in padded.chunks_exact(8) {
+        let w1 = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let w2 = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let s1 = swap_term(w1, first_key, [0xef0569fb, 0x76f50f34, 0xc3efea97]);
+        last_swap = swap_term(w2, second_key, [0xc31713db, 0x1881ce3c, 0x35bd1ec9]);
+        swap_sum = swap_sum.wrapping_add(s1).wrapping_add(last_swap);
+
+        mix = mix_term(
+            mix.wrapping_add(w1).wrapping_mul(first_key),
+            [0xcf98b111, 0x87085b9f, 0x12ceb96d, 0x257e1d83],
+        );
+        mix_sum = mix_sum.wrapping_add(mix);
+
+        mix = mix_term(
+            mix.wrapping_add(w2).wrapping_mul(second_key),
+            [0xa27416f5, 0xd38396ff, 0x7c932b89, 0xbfa49f69],
+        );
+        mix_sum = mix_sum.wrapping_add(mix);
+    }
+
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&(last_swap ^ mix).to_le_bytes());
+    out[4..8].copy_from_slice(&(swap_sum ^ mix_sum).to_le_bytes());
+    out
+}
+
+/// Generates Microsoft Edge ReadAloud `Sec-MS-GEC` V2 token (`<16-HEX>-<64-HEX>`, 81 chars uppercase).
 pub fn generate_sec_ms_gec(unix_secs: u64) -> String {
     const WIN_EPOCH_OFFSET: u64 = 11_644_473_600;
     let mut ticks = unix_secs.saturating_add(WIN_EPOCH_OFFSET);
     ticks -= ticks % 300;
     let filetime_100ns = (ticks as u128) * 10_000_000u128;
-    let input = format!("{filetime_100ns}{EDGE_TRUSTED_CLIENT_TOKEN}");
-    let digest = Sha256::digest(input.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02X}"));
+    let message = format!("{EDGE_TOKEN_PREFIX}{filetime_100ns}{EDGE_TRUSTED_CLIENT_TOKEN}");
+    let digest = Sha256::digest(message.as_bytes());
+    let checksum = sec_ms_gec_v2_checksum(message.as_bytes(), &digest);
+
+    let mut out = String::with_capacity(81);
+    for b in checksum {
+        out.push_str(&format!("{b:02X}"));
     }
-    hex
+    out.push('-');
+    for b in digest {
+        out.push_str(&format!("{b:02X}"));
+    }
+    out
+}
+
+/// Strips fenced code blocks, `<pezo_tool>` tags, Markdown syntax, and raw URLs so TTS sounds natural.
+pub fn clean_text_for_speech(raw: &str) -> String {
+    let mut s = raw.to_string();
+
+    // Remove <pezo_tool>...</pezo_tool> blocks
+    while let Some(start) = s.find("<pezo_tool>") {
+        if let Some(rel_end) = s[start..].find("</pezo_tool>") {
+            s.replace_range(start..start + rel_end + "</pezo_tool>".len(), " ");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+
+    // Remove fenced code blocks ```...```
+    while let Some(start) = s.find("```") {
+        let after = start + 3;
+        if let Some(rel_end) = s[after..].find("```") {
+            s.replace_range(start..after + rel_end + 3, " ");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+
+    // Convert Markdown links [label](url) -> label
+    let mut linked = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(lb) = rest.find('[') {
+        linked.push_str(&rest[..lb]);
+        let after_lb = &rest[lb + 1..];
+        if let Some(rb) = after_lb.find("](") {
+            let label = &after_lb[..rb];
+            let after_mid = &after_lb[rb + 2..];
+            if let Some(rp) = after_mid.find(')') {
+                linked.push_str(label);
+                rest = &after_mid[rp + 1..];
+                continue;
+            }
+        }
+        linked.push('[');
+        rest = after_lb;
+    }
+    linked.push_str(rest);
+
+    // Drop bare http(s) URLs and Markdown punctuation/decoration per line
+    let mut out_lines = Vec::new();
+    for line in linked.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("|---") || trimmed.chars().all(|c| c == '-' || c == '=' || c == '|') {
+            continue;
+        }
+        let cleaned_words: Vec<String> = trimmed
+            .split_whitespace()
+            .filter(|w| !w.starts_with("http://") && !w.starts_with("https://"))
+            .map(|w| {
+                w.replace('`', "")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace(['*', '#', '~', '>', '|'], "")
+            })
+            .filter(|w| !w.is_empty())
+            .collect();
+        if !cleaned_words.is_empty() {
+            let joined = cleaned_words.join(" ");
+            let stripped = joined
+                .trim_start_matches(['•', '-', '✦', '●'])
+                .trim();
+            if !stripped.is_empty() {
+                out_lines.push(stripped.to_string());
+            }
+        }
+    }
+
+    out_lines.join(". ").replace("..", ".").trim().to_string()
+}
+
+/// Splits long cleaned speech text into natural sentence-bounded chunks under `max_chars`.
+pub fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_chars.max(200);
+    if clean.chars().count() <= limit {
+        return vec![clean.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut sentence = String::new();
+
+    for ch in clean.chars() {
+        sentence.push(ch);
+        let is_boundary = matches!(ch, '.' | '؟' | '?' | '!' | '\n');
+        if is_boundary || sentence.chars().count() >= limit {
+            let s_trim = sentence.trim();
+            if !s_trim.is_empty() {
+                if !current.is_empty() && current.chars().count() + s_trim.chars().count() + 1 > limit {
+                    chunks.push(current.trim().to_string());
+                    current.clear();
+                }
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(s_trim);
+            }
+            sentence.clear();
+        }
+    }
+
+    let tail = sentence.trim();
+    if !tail.is_empty() {
+        if !current.is_empty() && current.chars().count() + tail.chars().count() + 1 > limit {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(tail);
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks
+}
+
+fn normalize_signed_param<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
+    let t = raw.trim();
+    if t.is_empty() {
+        fallback
+    } else {
+        t
+    }
 }
 
 fn voice_locale(voice: &str) -> &str {
@@ -660,10 +929,16 @@ mod tests {
     use axum::{http::StatusCode, routing::post, Json, Router};
 
     #[test]
-    fn sec_ms_gec_is_64_char_uppercase_hex_and_wav_header_is_valid() {
+    fn sec_ms_gec_v2_format_and_wav_header_are_valid() {
         let token = generate_sec_ms_gec(1_735_560_000);
-        assert_eq!(token.len(), 64);
-        assert!(token.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+        let parts: Vec<&str> = token.split('-').collect();
+        assert_eq!(parts.len(), 2, "expected <16-hex>-<64-hex>, got {token}");
+        assert_eq!(parts[0].len(), 16);
+        assert_eq!(parts[1].len(), 64);
+        assert!(token
+            .chars()
+            .all(|c| c == '-' || (c.is_ascii_hexdigit() && !c.is_ascii_lowercase())));
+        assert_eq!(token, generate_sec_ms_gec(1_735_560_000));
 
         let wav = wrap_pcm16_as_wav(&[0u8; 32], 24_000, 1);
         assert_eq!(&wav[0..4], b"RIFF");
@@ -674,9 +949,25 @@ mod tests {
         assert_eq!(xml_escape("أهلاً & <Pezo>"), "أهلاً &amp; &lt;Pezo&gt;");
     }
 
+    #[test]
+    fn cleans_markdown_and_splits_long_speech_chunks() {
+        let dirty = "## أهلاً!\n**شاهد** [الموقع](https://example.com) و ```rust\nfn x(){}\n``` https://foo.bar <pezo_tool>{\"tool\":\"self_diff\"}</pezo_tool>";
+        let clean = clean_text_for_speech(dirty);
+        assert!(clean.contains("أهلاً!"));
+        assert!(clean.contains("الموقع"));
+        assert!(!clean.contains("fn x()"));
+        assert!(!clean.contains("https://"));
+        assert!(!clean.contains("<pezo_tool>"));
+        assert!(!clean.contains("**"));
+
+        let long_text = "أهلاً يا بيزو دي جملة طويلة شوية. ".repeat(40);
+        let chunks = split_speech_chunks(&long_text, 250);
+        assert!(chunks.len() > 2);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 250));
+    }
+
     #[tokio::test]
     async fn tts_falls_back_to_gemini_and_stt_falls_back_to_groq_whisper() {
-        // Mock Gemini TTS + failing Gemini STT + succeeding Groq Whisper
         let pcm_b64 = base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4]);
         let mock_app = Router::new()
             .route(
@@ -721,7 +1012,6 @@ mod tests {
         cfg.voice.groq_base_url = format!("http://{addr}/openai/v1");
 
         let mut engine = VoiceEngine::from_config(&cfg).unwrap();
-        // Point Edge WS to an unreachable local port so TTS exercises automatic Gemini fallback.
         engine.edge_ws_base = "ws://127.0.0.1:1/edge".into();
 
         let tts = engine

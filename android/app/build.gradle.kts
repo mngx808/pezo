@@ -1,6 +1,49 @@
+import org.gradle.api.tasks.bundling.Zip
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val pezoRepoRoot = rootProject.projectDir.parentFile
+
+val packagePezoSelfSource by tasks.registering(Zip::class) {
+    description = "Packages Pezo's open source tree into assets/pezo_self_source.zip for on-device self-understanding and evolution."
+    group = "pezo"
+    archiveFileName.set("pezo_self_source.zip")
+    destinationDirectory.set(layout.projectDirectory.dir("src/main/assets"))
+    includeEmptyDirs = false
+
+    from(pezoRepoRoot) {
+        include("Cargo.toml")
+        include("crates/**")
+        include("android/app/build.gradle.kts")
+        include("android/app/src/main/AndroidManifest.xml")
+        include("android/app/src/main/java/**")
+        include("android/app/src/main/res/**")
+        include("docs/**")
+        include(".github/workflows/**")
+        include("registry/mcp_catalog.json")
+
+        exclude("**/target/**")
+        exclude("**/build/**")
+        exclude("**/.git/**")
+        exclude("**/.gradle/**")
+        exclude("**/.kotlin/**")
+        exclude("**/jniLibs/**")
+        exclude("**/*.apk")
+        exclude("**/*.aab")
+        exclude("**/*.so")
+        exclude("**/*.zip")
+        exclude("**/*.keystore")
+        exclude("**/*.jks")
+        exclude("**/.env*")
+        exclude("**/assets/pezo_self_source.zip")
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(packagePezoSelfSource)
 }
 
 android {
@@ -11,8 +54,8 @@ android {
         applicationId = "com.pezo.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.0"
+        versionCode = 8
+        versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

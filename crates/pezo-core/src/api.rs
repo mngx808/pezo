@@ -23,6 +23,7 @@ use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
 use crate::secrets::{sha256_hex, SecretVault};
+use crate::self_dev::SelfDevManager;
 use crate::state::PortableState;
 use crate::telegram::TelegramBot;
 use crate::tools::ToolCall;
@@ -33,6 +34,7 @@ use crate::PezoRuntime;
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<AgentEngine>,
+    pub self_dev: Arc<SelfDevManager>,
     pub mcp: Arc<McpSandboxManager>,
     pub voice: Arc<VoiceEngine>,
     pub web: Arc<WebFetcher>,
@@ -42,10 +44,11 @@ pub struct AppState {
     pub mcp_sync_limit: usize,
 }
 
-/// Builds the full `v0.4` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
+/// Builds the full `v0.7` Axum HTTP API router for `pezo-core` (used by Desktop UI/CLI and Kotlin Android).
 pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
     let state = AppState {
         engine: runtime.engine.clone(),
+        self_dev: runtime.self_dev.clone(),
         mcp: runtime.mcp.clone(),
         voice: runtime.voice.clone(),
         web: runtime.web.clone(),
@@ -145,6 +148,23 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/skills/{id}", patch(toggle_skill).delete(delete_skill))
         .route("/loop/status", get(get_loop_status))
         .route("/api/v1/loop/status", get(get_loop_status))
+        // ---------------------------------------------------------------------
+        // v0.7 Open Self-Understanding, Self-Modification & GitHub PR Publishing
+        // ---------------------------------------------------------------------
+        .route("/self/status", get(self_status))
+        .route("/api/v1/self/status", get(self_status))
+        .route("/self/files", get(self_files))
+        .route("/api/v1/self/files", get(self_files))
+        .route("/self/file", get(self_read_file))
+        .route("/api/v1/self/file", get(self_read_file))
+        .route("/self/diff", get(self_diff))
+        .route("/api/v1/self/diff", get(self_diff))
+        .route("/self/rollback", post(self_rollback))
+        .route("/api/v1/self/rollback", post(self_rollback))
+        .route("/self/publish", post(self_publish))
+        .route("/api/v1/self/publish", post(self_publish))
+        .route("/self/config", patch(self_update_config))
+        .route("/api/v1/self/config", patch(self_update_config))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -266,6 +286,11 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "voice": state.voice.status(),
         "web": state.web.status(),
         "telegram": state.telegram.status(),
+        "self_dev": {
+            "source_available": state.self_dev.source_available(),
+            "autonomy_enabled": state.self_dev.autonomy_enabled(),
+            "modified_count": state.self_dev.modified_rel_paths().len(),
+        },
     })))
 }
 
@@ -923,6 +948,7 @@ async fn update_keys_vault(
     Json(body): Json<UpdateKeysBody>,
 ) -> ApiResult<Json<Value>> {
     let status = state.secrets.update_keys(&body.keys)?;
+    state.engine.llm().on_keys_updated(&body.keys);
     Ok(Json(json!({
         "saved": true,
         "status": status,
@@ -1328,6 +1354,8 @@ async fn test_key_connection(
             .telegram
             .test_connection(body.api_key.as_deref())
             .await
+    } else if p == "github" {
+        test_github_token(body.api_key.as_deref()).await
     } else if let Some(kind) = ProviderKind::from_str_opt(&p) {
         state
             .engine
@@ -1339,15 +1367,204 @@ async fn test_key_connection(
             ok: false,
             provider: p,
             latency_ms: 0,
-            message: "Unknown provider (expected openrouter, openai, anthropic, gemini, nvidia_nim, groq, xai, custom, or telegram)".into(),
+            message: "Unknown provider (expected openrouter, openai, anthropic, gemini, nvidia_nim, groq, xai, custom, github, or telegram)".into(),
         }
     };
     Json(serde_json::to_value(res).unwrap_or_default())
 }
 
+async fn test_github_token(key_override: Option<&str>) -> crate::llm::ProviderTestResult {
+    let start = std::time::Instant::now();
+    let token = key_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("GITHUB_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    let Some(tok) = token else {
+        return crate::llm::ProviderTestResult {
+            ok: false,
+            provider: "github".into(),
+            latency_ms: 0,
+            message: "Missing GITHUB_TOKEN".into(),
+        };
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    match client
+        .get("https://api.github.com/user")
+        .bearer_auth(&tok)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let latency_ms = start.elapsed().as_millis() as u64;
+            let status = resp.status();
+            if status.is_success() {
+                let parsed: Value = resp.json().await.unwrap_or(Value::Null);
+                let login = parsed["login"].as_str().unwrap_or("user");
+                crate::llm::ProviderTestResult {
+                    ok: true,
+                    provider: "github".into(),
+                    latency_ms,
+                    message: format!("GitHub connected (@{login})"),
+                }
+            } else {
+                crate::llm::ProviderTestResult {
+                    ok: false,
+                    provider: "github".into(),
+                    latency_ms,
+                    message: format!("GitHub HTTP {status}"),
+                }
+            }
+        }
+        Err(e) => crate::llm::ProviderTestResult {
+            ok: false,
+            provider: "github".into(),
+            latency_ms: start.elapsed().as_millis() as u64,
+            message: format!("Network error: {e}"),
+        },
+    }
+}
+
 async fn get_loop_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let status = state.engine.loop_status().await?;
     Ok(Json(status))
+}
+
+// =============================================================================
+// v0.7 Open Self-Understanding, Self-Modification & GitHub PR Handlers
+// =============================================================================
+
+async fn self_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.self_dev.status()).unwrap_or_default())
+}
+
+#[derive(Deserialize, Default)]
+struct SelfFilesQuery {
+    q: Option<String>,
+}
+
+async fn self_files(
+    State(state): State<AppState>,
+    Query(q): Query<SelfFilesQuery>,
+) -> Json<Value> {
+    let files = state.self_dev.index_source_files(q.q.as_deref());
+    Json(json!({
+        "source_available": state.self_dev.source_available(),
+        "total": files.len(),
+        "files": files,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SelfReadFileQuery {
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+}
+
+async fn self_read_file(
+    State(state): State<AppState>,
+    Query(q): Query<SelfReadFileQuery>,
+) -> ApiResult<Json<Value>> {
+    let data = state
+        .self_dev
+        .read_source_file(&q.path, q.start_line, q.end_line)?;
+    Ok(Json(data))
+}
+
+async fn self_diff(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let diffs = state.self_dev.diff_modified_files()?;
+    Ok(Json(json!({
+        "modified_count": diffs.len(),
+        "diffs": diffs,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct SelfRollbackBody {
+    path: Option<String>,
+}
+
+async fn self_rollback(
+    State(state): State<AppState>,
+    body: Option<Json<SelfRollbackBody>>,
+) -> ApiResult<Json<Value>> {
+    let path = body.and_then(|b| b.0.path);
+    let data = state.self_dev.rollback(path.as_deref())?;
+    Ok(Json(data))
+}
+
+#[derive(Deserialize)]
+struct SelfPublishBody {
+    #[serde(default = "default_branch_slug")]
+    branch_slug: String,
+    #[serde(default = "default_commit_msg")]
+    commit_message: String,
+    #[serde(default)]
+    pr_title: Option<String>,
+    #[serde(default)]
+    pr_body: Option<String>,
+    #[serde(default)]
+    trigger_apk_build: bool,
+}
+
+fn default_branch_slug() -> String {
+    "self-upgrade".into()
+}
+
+fn default_commit_msg() -> String {
+    "feat(self): autonomous Pezo self-upgrade".into()
+}
+
+async fn self_publish(
+    State(state): State<AppState>,
+    Json(body): Json<SelfPublishBody>,
+) -> ApiResult<Json<Value>> {
+    let data = state
+        .self_dev
+        .publish_to_github(
+            &body.branch_slug,
+            &body.commit_message,
+            body.pr_title.as_deref(),
+            body.pr_body.as_deref(),
+            body.trigger_apk_build,
+        )
+        .await?;
+    Ok(Json(data))
+}
+
+#[derive(Deserialize, Default)]
+struct SelfConfigPatchBody {
+    autonomy_enabled: Option<bool>,
+    allow_shell_dev_commands: Option<bool>,
+    github_repo: Option<String>,
+    custom_instructions: Option<String>,
+}
+
+async fn self_update_config(
+    State(state): State<AppState>,
+    Json(body): Json<SelfConfigPatchBody>,
+) -> ApiResult<Json<Value>> {
+    let cfg = state.self_dev.update_config(
+        body.autonomy_enabled,
+        body.allow_shell_dev_commands,
+        body.github_repo.as_deref(),
+        body.custom_instructions.as_deref(),
+        None,
+    )?;
+    Ok(Json(serde_json::to_value(cfg).unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -1423,20 +1640,28 @@ mod tests {
         let web = Arc::new(WebFetcher::from_config(&cfg.web).unwrap());
         let telegram = Arc::new(TelegramBot::from_config(&cfg.telegram).unwrap());
         let secrets = Arc::new(SecretVault::new(dir.path().join(".env")));
+        let self_dev = Arc::new(SelfDevManager::new(
+            dir.path().to_path_buf(),
+            cfg.self_source_dir.clone(),
+            cfg.github_repo.clone(),
+        ));
         let engine = Arc::new(
             AgentEngine::new(
                 Brain::open(&cfg.db_path).unwrap(),
                 StateStore::new(&cfg.state_path),
                 Arc::new(DummyLlm),
-                ToolExecutor::new(dir.path().to_path_buf()),
+                ToolExecutor::new(dir.path().to_path_buf())
+                    .with_self_source_root(cfg.self_source_dir.clone()),
                 SafetyGate::default(),
             )
+            .with_self_dev(self_dev.clone())
             .with_mcp(mcp.clone())
             .with_web(web.clone())
             .with_telegram(telegram.clone()),
         );
         let app = build_router_with_state(AppState {
             engine,
+            self_dev,
             mcp,
             voice,
             web,

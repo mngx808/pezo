@@ -630,6 +630,126 @@ class PezoApiClient(
         )
     }
 
+    // =========================================================================
+    // Self-Evolution & Code Lab (`pezo-core` v0.7 `/self/*` endpoints)
+    // =========================================================================
+
+    suspend fun getSelfDevStatus(): SelfDevStatus = withContext(Dispatchers.IO) {
+        val json = JSONObject(requestJson("GET", "/self/status", null))
+        val modified = ArrayList<String>()
+        json.optJSONArray("modified_files")?.let { a ->
+            for (i in 0 until a.length()) modified.add(a.getString(i))
+        }
+        val cfgObj = json.optJSONObject("config") ?: JSONObject()
+        val cfg = SelfDevConfigItem(
+            autonomyEnabled = cfgObj.optBoolean("autonomy_enabled", true),
+            allowShellDevCommands = cfgObj.optBoolean("allow_shell_dev_commands", true),
+            githubRepo = cfgObj.optString("github_repo", "mngx808/pezo"),
+            githubBranchPrefix = cfgObj.optString("github_branch_prefix", "pezo-self-evolve"),
+            customInstructions = cfgObj.optString("custom_instructions", ""),
+        )
+        val edits = ArrayList<SelfEditRecordItem>()
+        json.optJSONArray("recent_edits")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                edits.add(
+                    SelfEditRecordItem(
+                        id = o.optString("id", ""),
+                        timestamp = o.optString("timestamp", ""),
+                        path = o.optString("path", ""),
+                        action = o.optString("action", ""),
+                        summary = o.optString("summary", ""),
+                    ),
+                )
+            }
+        }
+        SelfDevStatus(
+            selfSourceDir = json.optString("self_source_dir", ""),
+            sourceAvailable = json.optBoolean("source_available", false),
+            indexedFiles = json.optInt("indexed_files", 0),
+            modifiedFiles = modified,
+            config = cfg,
+            recentEdits = edits,
+            githubTokenConfigured = json.optBoolean("github_token_configured", false),
+        )
+    }
+
+    suspend fun getSelfDevDiff(): List<SelfFileDiffItem> = withContext(Dispatchers.IO) {
+        val json = JSONObject(requestJson("GET", "/self/diff", null))
+        val arr = json.optJSONArray("diffs") ?: return@withContext emptyList()
+        val out = ArrayList<SelfFileDiffItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                SelfFileDiffItem(
+                    path = o.optString("path", ""),
+                    status = o.optString("status", "modified"),
+                    addedLines = o.optInt("added_lines", 0),
+                    removedLines = o.optInt("removed_lines", 0),
+                    diff = o.optString("diff", ""),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun rollbackSelfDev(path: String? = null): SelfRollbackResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (!path.isNullOrBlank()) body.put("path", path.trim())
+        val json = JSONObject(requestJson("POST", "/self/rollback", body.toString()))
+        val files = ArrayList<String>()
+        json.optJSONArray("restored_files")?.let { a ->
+            for (i in 0 until a.length()) files.add(a.getString(i))
+        }
+        SelfRollbackResult(
+            restoredCount = json.optInt("restored_count", files.size),
+            restoredFiles = files,
+        )
+    }
+
+    suspend fun publishSelfDevToGithub(
+        branchSlug: String,
+        commitMessage: String,
+        triggerApkBuild: Boolean,
+    ): SelfPublishResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("branch_slug", branchSlug.trim().ifEmpty { "self-upgrade" })
+            .put("commit_message", commitMessage.trim().ifEmpty { "feat(self): autonomous Pezo self-upgrade" })
+            .put("trigger_apk_build", triggerApkBuild)
+            .toString()
+        val json = JSONObject(requestJson("POST", "/self/publish", body))
+        val modified = ArrayList<String>()
+        json.optJSONArray("modified_files")?.let { a ->
+            for (i in 0 until a.length()) modified.add(a.getString(i))
+        }
+        SelfPublishResult(
+            repo = json.optString("repo", ""),
+            branch = json.optString("branch", ""),
+            commitSha = json.optString("commit_sha", ""),
+            prUrl = json.optString("pr_url", ""),
+            modifiedFiles = modified,
+            workflowTriggered = json.optBoolean("workflow_triggered", false),
+            workflowNote = json.optString("workflow_note", ""),
+        )
+    }
+
+    suspend fun updateSelfDevConfig(
+        autonomyEnabled: Boolean? = null,
+        customInstructions: String? = null,
+    ): SelfDevConfigItem = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (autonomyEnabled != null) body.put("autonomy_enabled", autonomyEnabled)
+        if (customInstructions != null) body.put("custom_instructions", customInstructions)
+        val cfgObj = JSONObject(requestJson("POST", "/self/config", body.toString()))
+        SelfDevConfigItem(
+            autonomyEnabled = cfgObj.optBoolean("autonomy_enabled", true),
+            allowShellDevCommands = cfgObj.optBoolean("allow_shell_dev_commands", true),
+            githubRepo = cfgObj.optString("github_repo", "mngx808/pezo"),
+            githubBranchPrefix = cfgObj.optString("github_branch_prefix", "pezo-self-evolve"),
+            customInstructions = cfgObj.optString("custom_instructions", ""),
+        )
+    }
+
     private fun parseSession(o: JSONObject): ChatSessionItem = ChatSessionItem(
         id = o.getString("id"),
         title = o.optString("title", "Conversation"),

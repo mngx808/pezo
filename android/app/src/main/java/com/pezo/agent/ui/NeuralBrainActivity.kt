@@ -1,11 +1,19 @@
 package com.pezo.agent.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -18,17 +26,20 @@ import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.api.MemoryNodeItem
 import com.pezo.agent.api.NeuralGraphSnapshot
+import com.pezo.agent.api.SelfDevStatus
+import com.pezo.agent.api.SelfFileDiffItem
 import com.pezo.agent.api.SelfLearningRuleItem
 import com.pezo.agent.api.SkillItem
 import com.pezo.agent.databinding.ActivityNeuralBrainBinding
 import kotlinx.coroutines.launch
 
 /**
- * Pezo v0.6 Agent Hub:
+ * Pezo v0.7 Agent Hub:
  * 1) Interactive Neural Brain Graph (`pezo_brain.db` nodes + glowing weighted synapses)
  * 2) Self-Learning Rules (automatic & error-driven preference/lesson rules)
  * 3) Skills Hub (built-in + custom Markdown Agent Skills)
  * 4) 10-Step Continuous Autonomous Loop, Deliverables (`outputs/`) & Brain Backup
+ * 5) Open Self-Evolution & Code Lab (index status, autonomy toggle, diff viewer, rollback, GitHub PR)
  */
 class NeuralBrainActivity : AppCompatActivity() {
 
@@ -38,11 +49,13 @@ class NeuralBrainActivity : AppCompatActivity() {
         const val TAB_LEARNING = 1
         const val TAB_SKILLS = 2
         const val TAB_SETTINGS = 3
+        const val TAB_SELF_DEV = 4
     }
 
     internal lateinit var binding: ActivityNeuralBrainBinding
     private val app get() = application as PezoApp
     private var activeTab: Int = TAB_GRAPH
+    private var updatingAutonomySwitch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +80,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.tabSelfLearning.setOnClickListener { selectTab(TAB_LEARNING) }
         binding.tabSkills.setOnClickListener { selectTab(TAB_SKILLS) }
         binding.tabSettings.setOnClickListener { selectTab(TAB_SETTINGS) }
+        binding.tabSelfDev.setOnClickListener { selectTab(TAB_SELF_DEV) }
 
         binding.neuralGraphView.setOnNodeSelectedListener { node ->
             showSelectedNode(node)
@@ -82,6 +96,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         }
 
         setupLoopAndSettingsPanel()
+        setupSelfDevPanel()
 
         val initialTab = intent.getIntExtra(EXTRA_INITIAL_TAB, TAB_GRAPH)
         selectTab(initialTab)
@@ -95,6 +110,7 @@ class NeuralBrainActivity : AppCompatActivity() {
             binding.tabSelfLearning to TAB_LEARNING,
             binding.tabSkills to TAB_SKILLS,
             binding.tabSettings to TAB_SETTINGS,
+            binding.tabSelfDev to TAB_SELF_DEV,
         )
         for ((tv, idx) in tabs) {
             val active = idx == tab
@@ -115,7 +131,9 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.panelSelfLearning.visibility = if (tab == TAB_LEARNING) View.VISIBLE else View.GONE
         binding.panelSkills.visibility = if (tab == TAB_SKILLS) View.VISIBLE else View.GONE
         binding.panelSettings.visibility = if (tab == TAB_SETTINGS) View.VISIBLE else View.GONE
-        binding.fabBrainAdd.visibility = if (tab == TAB_SETTINGS) View.GONE else View.VISIBLE
+        binding.panelSelfDev.visibility = if (tab == TAB_SELF_DEV) View.VISIBLE else View.GONE
+        binding.fabBrainAdd.visibility =
+            if (tab == TAB_SETTINGS || tab == TAB_SELF_DEV) View.GONE else View.VISIBLE
     }
 
     private fun setupLoopAndSettingsPanel() {
@@ -141,12 +159,142 @@ class NeuralBrainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupSelfDevPanel() {
+        binding.switchSelfDevAutonomy.setOnCheckedChangeListener { _, checked ->
+            if (updatingAutonomySwitch) return@setOnCheckedChangeListener
+            lifecycleScope.launch {
+                runCatching { app.api.updateSelfDevConfig(autonomyEnabled = checked) }
+                    .onSuccess {
+                        Toast.makeText(
+                            this@NeuralBrainActivity,
+                            if (checked) "Autonomous self-evolution enabled" else "Autonomous self-edits set to review",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(
+                            this@NeuralBrainActivity,
+                            "Failed to update setting: ${err.message}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        updatingAutonomySwitch = true
+                        binding.switchSelfDevAutonomy.isChecked = !checked
+                        updatingAutonomySwitch = false
+                    }
+            }
+        }
+
+        binding.btnAskPezoSelfUpgrade.setOnClickListener {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(
+                    MainActivity.EXTRA_PREFILL_PROMPT,
+                    "افحص كود برنامج Pezo بنفسك وقولي أهم 3 تحسينات ممكن تعملها دلوقتي.",
+                )
+            }
+            startActivity(intent)
+        }
+
+        binding.btnPublishSelfUpgrade.setOnClickListener { showPublishSelfUpgradeDialog() }
+
+        binding.btnRollbackAllSelfDev.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Rollback All Self-Edits?")
+                .setMessage("This restores every modified file back to its clean baseline backup.")
+                .setPositiveButton("Rollback All") { _, _ ->
+                    lifecycleScope.launch {
+                        runCatching { app.api.rollbackSelfDev(null) }
+                            .onSuccess { res ->
+                                Toast.makeText(
+                                    this@NeuralBrainActivity,
+                                    "Restored ${res.restoredCount} file(s) to baseline.",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                refreshAllData()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    this@NeuralBrainActivity,
+                                    "Rollback failed: ${err.message}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun showPublishSelfUpgradeDialog() {
+        val etBranch = styledInput("Branch slug (e.g. voice-and-ui-upgrade)").apply {
+            setText("self-upgrade")
+        }
+        val etCommit = styledInput("Commit message").apply {
+            setText("feat(self): autonomous Pezo self-upgrade")
+        }
+        val cbApk = CheckBox(this).apply {
+            text = "Trigger GitHub Actions ARM64 APK build (android-release.yml)"
+            setTextColor(0xFFF8FAFC.toInt())
+            isChecked = true
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Push Self-Upgrade to GitHub")
+            .setView(styledDialogContainer(etBranch, etCommit, cbApk))
+            .setPositiveButton("Push PR") { _, _ ->
+                val slug = etBranch.text.toString().trim().ifEmpty { "self-upgrade" }
+                val msg = etCommit.text.toString().trim().ifEmpty { "feat(self): autonomous Pezo self-upgrade" }
+                binding.btnPublishSelfUpgrade.isEnabled = false
+                lifecycleScope.launch {
+                    runCatching {
+                        app.api.publishSelfDevToGithub(slug, msg, cbApk.isChecked)
+                    }
+                        .onSuccess { res ->
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (res.prUrl.isNotBlank()) {
+                                cm?.setPrimaryClip(ClipData.newPlainText("Pezo PR URL", res.prUrl))
+                            }
+                            val wfLine = if (res.workflowTriggered) {
+                                "\nAPK workflow: triggered"
+                            } else {
+                                "\nAPK workflow: ${res.workflowNote}"
+                            }
+                            MaterialAlertDialogBuilder(this@NeuralBrainActivity)
+                                .setTitle("PR Opened on GitHub")
+                                .setMessage("Branch: ${res.branch}\nFiles: ${res.modifiedFiles.size}\n${res.prUrl}$wfLine\n(PR link copied to clipboard)")
+                                .setPositiveButton("Open PR") { _, _ ->
+                                    if (res.prUrl.isNotBlank()) {
+                                        runCatching {
+                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.prUrl)))
+                                        }
+                                    }
+                                }
+                                .setNegativeButton("Close", null)
+                                .show()
+                            refreshAllData()
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                this@NeuralBrainActivity,
+                                "Publish failed: ${err.message}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    binding.btnPublishSelfUpgrade.isEnabled = true
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun refreshAllData() {
         lifecycleScope.launch {
             val graph = runCatching { app.api.getMemoryGraph() }.getOrNull()
             val rules = runCatching { app.api.listLearningRules() }.getOrDefault(emptyList())
             val skills = runCatching { app.api.listSkills() }.getOrDefault(emptyList())
             val loop = runCatching { app.api.getLoopStatus() }.getOrNull()
+            val selfStatus = runCatching { app.api.getSelfDevStatus() }.getOrNull()
+            val selfDiffs = runCatching { app.api.getSelfDevDiff() }.getOrDefault(emptyList())
 
             if (graph != null) {
                 renderNeuralGraph(graph)
@@ -155,6 +303,7 @@ class NeuralBrainActivity : AppCompatActivity() {
             }
             renderLearningRules(rules)
             renderSkills(skills)
+            renderSelfDev(selfStatus, selfDiffs)
 
             if (loop != null) {
                 val delivText = if (loop.deliverables.isEmpty()) {
@@ -170,6 +319,128 @@ class NeuralBrainActivity : AppCompatActivity() {
                     "${graph.totalNodes} nodes • ${graph.totalSynapses} synapses • ${rules.size} learned rules • ${skills.count { it.enabled }}/${skills.size} skills"
             }
         }
+    }
+
+    internal fun renderSelfDev(status: SelfDevStatus?, diffs: List<SelfFileDiffItem>) {
+        if (status != null) {
+            updatingAutonomySwitch = true
+            binding.switchSelfDevAutonomy.isChecked = status.config.autonomyEnabled
+            updatingAutonomySwitch = false
+
+            val sourceLabel = if (status.sourceAvailable) {
+                "Open (${status.indexedFiles} indexed files)"
+            } else {
+                "Pending unpack"
+            }
+            val ghLabel = if (status.githubTokenConfigured) "Connected" else "Add GITHUB_TOKEN in 🔑"
+            binding.tvSelfDevSummary.text = buildString {
+                append("• Source: $sourceLabel\n")
+                append("• Path: ${status.selfSourceDir}\n")
+                append("• Modified files: ${status.modifiedFiles.size} • Recent edits: ${status.recentEdits.size}\n")
+                append("• GitHub PR Sync: $ghLabel (${status.config.githubRepo})")
+            }
+        } else {
+            binding.tvSelfDevSummary.text = "Core offline — self-source status unavailable right now."
+        }
+
+        val container = binding.llSelfDevModified
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+
+        if (diffs.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "Clean baseline — no modified source files yet. Ask Pezo to inspect and upgrade itself above."
+                setTextColor(0xFF9CA3B8.toInt())
+                textSize = 12.5f
+                setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+            }
+            container.addView(empty)
+            return
+        }
+
+        for (item in diffs) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = (8 * dp).toInt() }
+                setOnClickListener { showDiffDialog(item) }
+            }
+
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val pathTv = TextView(this).apply {
+                text = item.path
+                setTextColor(0xFFF8FAFC.toInt())
+                textSize = 12.5f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            val metaTv = TextView(this).apply {
+                text = "${item.status.uppercase()}  +${item.addedLines} / -${item.removedLines}"
+                setTextColor(0xFF2DD4BF.toInt())
+                textSize = 11f
+                setPadding(0, (2 * dp).toInt(), 0, 0)
+            }
+            col.addView(pathTv)
+            col.addView(metaTv)
+
+            val tapHint = TextView(this).apply {
+                text = "Diff ▸"
+                setTextColor(0xFFF5B841.toInt())
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+            }
+            card.addView(col)
+            card.addView(tapHint)
+            container.addView(card)
+        }
+    }
+
+    private fun showDiffDialog(item: SelfFileDiffItem) {
+        val dp = resources.displayMetrics.density
+        val scroll = ScrollView(this).apply {
+            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+        }
+        val tv = TextView(this).apply {
+            text = item.diff.ifBlank { "(No line diff preview available)" }
+            setTextColor(0xFFE2E8F0.toInt())
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        scroll.addView(tv)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("${item.path} (+${item.addedLines}/-${item.removedLines})")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .setNegativeButton("Rollback File") { _, _ ->
+                lifecycleScope.launch {
+                    runCatching { app.api.rollbackSelfDev(item.path) }
+                        .onSuccess {
+                            Toast.makeText(
+                                this@NeuralBrainActivity,
+                                "Rolled back ${item.path}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            refreshAllData()
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                this@NeuralBrainActivity,
+                                "Rollback failed: ${err.message}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                }
+            }
+            .show()
     }
 
     internal fun renderNeuralGraph(snapshot: NeuralGraphSnapshot) {
@@ -214,14 +485,14 @@ class NeuralBrainActivity : AppCompatActivity() {
                 text = node.title
                 setTextColor(0xFFF8FAFC.toInt())
                 textSize = 13.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val kindTv = TextView(this).apply {
                 text = node.kind.uppercase()
                 setTextColor(NeuralGraphView.colorForKind(node.kind))
                 textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
                 setPadding((8 * dp).toInt(), (2 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
             }
             val delBtn = TextView(this).apply {
@@ -298,7 +569,7 @@ class NeuralBrainActivity : AppCompatActivity() {
                 text = "✦ ${rule.title}"
                 setTextColor(0xFFF5B841.toInt())
                 textSize = 13.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
             }
             val body = TextView(this).apply {
                 text = rule.ruleText
@@ -373,7 +644,7 @@ class NeuralBrainActivity : AppCompatActivity() {
                 text = skill.name
                 setTextColor(0xFFF8FAFC.toInt())
                 textSize = 14f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
             }
             val descTv = TextView(this).apply {
                 text = skill.description

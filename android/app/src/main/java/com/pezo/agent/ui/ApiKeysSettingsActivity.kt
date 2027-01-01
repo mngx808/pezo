@@ -20,8 +20,11 @@ import com.pezo.agent.R
 import com.pezo.agent.databinding.ActivityApiKeysBinding
 import com.pezo.agent.databinding.ItemProviderKeyCardBinding
 import com.pezo.agent.security.ProviderKeySpec
+import com.pezo.agent.security.SecureKeyStore
 import com.pezo.agent.security.SmartKeyDetector
+import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.sync.BrainSyncManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -90,17 +93,10 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
         val envKey = detected.spec.envKey
         app.keyStore.saveApiKey(envKey, detected.cleanedKey)
+        app.keyStore.bumpKeysRevision()
         binding.etSmartKeyInput.text?.clear()
 
-        // Auto-switch active chat provider if it's an LLM provider
-        if (detected.spec.supportsTest && detected.spec.providerId != "telegram") {
-            app.keyStore.setSelectedProvider(detected.spec.providerId)
-            val firstPreset = ModelPickerBinder.defaultPresets()
-                .firstOrNull { it.provider == detected.spec.providerId }
-            if (firstPreset != null) {
-                app.keyStore.setSelectedModel(firstPreset.id)
-            }
-        }
+        autoSelectProviderIfNeeded(detected.spec, force = true)
 
         val masked = app.keyStore.getMaskedKey(envKey).orEmpty()
         showSmartFeedback(
@@ -114,6 +110,30 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         }
         updateHeaderVaultBadge()
         syncAllToCoreAndOptionallyTest(detected.spec)
+    }
+
+    private fun autoSelectProviderIfNeeded(spec: ProviderKeySpec, force: Boolean) {
+        if (spec.envKey !in SecureKeyStore.LLM_KEY_NAMES) return
+        val currentProvider = ModelPickerBinder.normalizeProvider(app.keyStore.getSelectedProvider())
+        val currentEnvKey = when (currentProvider) {
+            "openrouter" -> "OPENROUTER_API_KEY"
+            "openai" -> "OPENAI_API_KEY"
+            "anthropic" -> "ANTHROPIC_API_KEY"
+            "nvidia" -> "NVIDIA_API_KEY"
+            "groq" -> "GROQ_API_KEY"
+            "xai" -> "XAI_API_KEY"
+            "custom" -> "CUSTOM_API_KEY"
+            else -> "GEMINI_API_KEY"
+        }
+        if (force || !app.keyStore.isConfigured(currentEnvKey)) {
+            val normalizedTarget = ModelPickerBinder.normalizeProvider(spec.providerId)
+            app.keyStore.setSelectedProvider(normalizedTarget)
+            val firstPreset = ModelPickerBinder.defaultPresets()
+                .firstOrNull { ModelPickerBinder.normalizeProvider(it.provider) == normalizedTarget }
+            if (firstPreset != null) {
+                app.keyStore.setSelectedModel(firstPreset.id)
+            }
+        }
     }
 
     private fun showSmartFeedback(ok: Boolean, message: String) {
@@ -209,6 +229,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
             card.btnDeleteKey.setOnClickListener {
                 app.keyStore.deleteApiKey(spec.envKey)
+                app.keyStore.bumpKeysRevision()
                 holder.verifiedOk = false
                 holder.revealed = false
                 holder.showingMask = false
@@ -216,7 +237,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                 applyCardVisualState(holder)
                 updateHeaderVaultBadge()
                 lifecycleScope.launch {
-                    runCatching { app.api.syncKeysToCore(mapOf(spec.envKey to "")) }
+                    runCatching { syncKeysWithCoreRetry(mapOf(spec.envKey to "")) }
                         .onSuccess { coreStatusMap = it; refreshAllCardStates() }
                 }
                 Toast.makeText(this, "Removed ${spec.displayName} key", Toast.LENGTH_SHORT).show()
@@ -240,6 +261,8 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                 val keyToTest = entered ?: app.keyStore.getRawKey(spec.envKey)
                 if (entered != null) {
                     app.keyStore.saveApiKey(spec.envKey, entered)
+                    app.keyStore.bumpKeysRevision()
+                    autoSelectProviderIfNeeded(spec, force = false)
                 }
                 testSingleProvider(holder, keyToTest)
             }
@@ -250,6 +273,8 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun saveSingleKey(holder: ProviderCardHolder, cleanedKey: String) {
         app.keyStore.saveApiKey(holder.spec.envKey, cleanedKey)
+        app.keyStore.bumpKeysRevision()
+        autoSelectProviderIfNeeded(holder.spec, force = false)
         holder.revealed = false
         applyCardVisualState(holder)
         updateHeaderVaultBadge()
@@ -257,11 +282,25 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         syncAllToCoreAndOptionallyTest(holder.spec)
     }
 
+    private suspend fun syncKeysWithCoreRetry(keys: Map<String, String>): Map<String, Boolean> {
+        var lastError: Throwable? = null
+        for (attempt in 0..3) {
+            val result = runCatching { app.api.syncKeysToCore(keys) }
+            if (result.isSuccess) return result.getOrThrow()
+            lastError = result.exceptionOrNull()
+            if (attempt == 0) {
+                runCatching { PezoForegroundService.start(this@ApiKeysSettingsActivity) }
+            }
+            if (attempt < 3) delay(500L)
+        }
+        throw lastError ?: IllegalStateException("Core sync failed")
+    }
+
     private fun syncAllToCoreAndOptionallyTest(testSpec: ProviderKeySpec? = null) {
         val toSync = app.keyStore.exportNonEmptyKeysForLocalSync()
         lifecycleScope.launch {
             if (toSync.isNotEmpty()) {
-                runCatching { app.api.syncKeysToCore(toSync) }
+                runCatching { syncKeysWithCoreRetry(toSync) }
                     .onSuccess { coreStatusMap = it; refreshAllCardStates() }
             }
             if (testSpec != null && testSpec.supportsTest) {
@@ -378,26 +417,39 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
     }
 
     private fun saveAndVerifyAll() {
+        var changedAny = false
         // Save any unsaved text currently typed in provider cards
         for (holder in cardHolders.values) {
             if (!holder.showingMask) {
                 val typed = SmartKeyDetector.cleanPastedKey(holder.card.etKeyInput.text?.toString().orEmpty())
                 if (typed.isNotEmpty() && !typed.contains("••••")) {
                     app.keyStore.saveApiKey(holder.spec.envKey, typed)
+                    autoSelectProviderIfNeeded(holder.spec, force = false)
                     holder.revealed = false
+                    changedAny = true
                 }
             }
         }
 
         // Save custom endpoint & core settings
         val customUrl = binding.etCustomBaseUrl.text?.toString()?.trim().orEmpty()
-        if (customUrl.isNotEmpty()) app.keyStore.saveApiKey("CUSTOM_BASE_URL", customUrl)
+        if (customUrl.isNotEmpty()) {
+            app.keyStore.saveApiKey("CUSTOM_BASE_URL", customUrl)
+            changedAny = true
+        }
         val customKey = binding.etCustomApiKey.text?.toString()?.trim().orEmpty()
         if (customKey.isNotEmpty() && !customKey.contains("••••")) {
             app.keyStore.saveApiKey("CUSTOM_API_KEY", customKey)
+            changedAny = true
         }
         val tgChat = binding.etTelegramChatId.text?.toString()?.trim().orEmpty()
-        if (tgChat.isNotEmpty()) app.keyStore.saveApiKey("TELEGRAM_CHAT_ID", tgChat)
+        if (tgChat.isNotEmpty()) {
+            app.keyStore.saveApiKey("TELEGRAM_CHAT_ID", tgChat)
+            changedAny = true
+        }
+        if (changedAny) {
+            app.keyStore.bumpKeysRevision()
+        }
 
         app.keyStore.setBaseUrl(binding.etBaseUrl.text?.toString().orEmpty())
         app.keyStore.setDefaultVoice(binding.etDefaultVoice.text?.toString().orEmpty())
@@ -410,7 +462,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             if (toSync.isEmpty()) {
                 Toast.makeText(this@ApiKeysSettingsActivity, "Settings saved securely", Toast.LENGTH_SHORT).show()
             } else {
-                runCatching { app.api.syncKeysToCore(toSync) }
+                runCatching { syncKeysWithCoreRetry(toSync) }
                     .onSuccess { coreStatus ->
                         coreStatusMap = coreStatus
                         refreshAllCardStates()

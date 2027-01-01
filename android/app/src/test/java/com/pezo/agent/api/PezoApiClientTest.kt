@@ -132,6 +132,26 @@ class PezoApiClientTest {
                             val body = """{"saved":true,"status":{"keys":[{"name":"GEMINI_API_KEY","configured":true}]}}""".toByteArray()
                             writeResp(out, "application/json", emptyMap(), body)
                         }
+                        path.startsWith("/self/status") -> {
+                            val body = """{"self_source_dir":"/data/pezo_source","source_available":true,"indexed_files":84,"modified_files":["crates/pezo-core/src/voice.rs"],"config":{"autonomy_enabled":true,"allow_shell_dev_commands":true,"github_repo":"mngx808/pezo","github_branch_prefix":"pezo-self-evolve","custom_instructions":"Keep replies fast"},"recent_edits":[{"id":"e1","timestamp":"2027-01-01T00:00:00Z","path":"crates/pezo-core/src/voice.rs","action":"patch","summary":"Fix Edge TTS V2"}],"github_token_configured":true}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/self/diff") -> {
+                            val body = """{"modified_count":1,"diffs":[{"path":"crates/pezo-core/src/voice.rs","status":"modified","added_lines":12,"removed_lines":3,"diff":"@@ -1 +1 @@\n+V2"}]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/self/rollback") -> {
+                            val body = """{"restored_count":1,"restored_files":["crates/pezo-core/src/voice.rs"]}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/self/publish") -> {
+                            val body = """{"repo":"mngx808/pezo","branch":"pezo-self-evolve/20270101-fix","commit_sha":"abc123","pr_url":"https://github.com/mngx808/pezo/pull/42","modified_files":["crates/pezo-core/src/voice.rs"],"workflow_triggered":true,"workflow_note":"dispatched android-release.yml"}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
+                        path.startsWith("/self/config") -> {
+                            val body = """{"autonomy_enabled":false,"allow_shell_dev_commands":true,"github_repo":"mngx808/pezo","github_branch_prefix":"pezo-self-evolve","custom_instructions":"Manual review"}""".toByteArray()
+                            writeResp(out, "application/json", emptyMap(), body)
+                        }
                         else -> writeResp(out, "text/plain", emptyMap(), "ok".toByteArray())
                     }
                 }
@@ -246,5 +266,27 @@ class PezoApiClientTest {
 
         val keyStatus = client.syncKeysToCore(mapOf("GEMINI_API_KEY" to "dummy-test-only"))
         assertEquals(true, keyStatus["GEMINI_API_KEY"])
+
+        val selfStatus = client.getSelfDevStatus()
+        assertTrue(selfStatus.sourceAvailable)
+        assertEquals(84, selfStatus.indexedFiles)
+        assertEquals(listOf("crates/pezo-core/src/voice.rs"), selfStatus.modifiedFiles)
+        assertTrue(selfStatus.githubTokenConfigured)
+
+        val diffs = client.getSelfDevDiff()
+        assertEquals(1, diffs.size)
+        assertEquals(12, diffs[0].addedLines)
+        assertEquals("modified", diffs[0].status)
+
+        val rollback = client.rollbackSelfDev("crates/pezo-core/src/voice.rs")
+        assertEquals(1, rollback.restoredCount)
+
+        val pub = client.publishSelfDevToGithub("fix", "feat(self): upgrade", true)
+        assertTrue(pub.workflowTriggered)
+        assertEquals("https://github.com/mngx808/pezo/pull/42", pub.prUrl)
+
+        val updatedCfg = client.updateSelfDevConfig(autonomyEnabled = false, customInstructions = "Manual review")
+        assertEquals(false, updatedCfg.autonomyEnabled)
+        assertEquals("Manual review", updatedCfg.customInstructions)
     }
 }
