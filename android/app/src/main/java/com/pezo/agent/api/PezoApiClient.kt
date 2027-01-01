@@ -96,6 +96,38 @@ class PezoApiClient(
         }
         val consObj = json.optJSONObject("consolidation")
         val consolidation = consObj?.let { parseConsolidationReport(it) }
+        val codeDiffs = ArrayList<SelfFileDiffItem>()
+        json.optJSONArray("code_diffs")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i)
+                codeDiffs.add(
+                    SelfFileDiffItem(
+                        path = d.optString("path", ""),
+                        status = d.optString("status", "modified"),
+                        addedLines = d.optInt("added_lines", 0),
+                        removedLines = d.optInt("removed_lines", 0),
+                        diff = d.optString("diff", ""),
+                    ),
+                )
+            }
+        }
+        val webSources = ArrayList<WebSearchItem>()
+        json.optJSONArray("web_sources")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val w = arr.getJSONObject(i)
+                val url = w.optString("url", "")
+                if (url.isNotBlank()) {
+                    webSources.add(
+                        WebSearchItem(
+                            title = w.optString("title", url),
+                            url = url,
+                            snippet = w.optString("snippet", ""),
+                            source = w.optString("source", "web_search"),
+                        ),
+                    )
+                }
+            }
+        }
         ChatResponse(
             sessionId = json.optString("session_id", sessionId.orEmpty()),
             reply = json.optString("reply", ""),
@@ -115,6 +147,8 @@ class PezoApiClient(
             suggestedMode = json.optString("suggested_mode").takeIf { it.isNotBlank() && it != "null" },
             executablePlan = json.optString("executable_plan").takeIf { it.isNotBlank() && it != "null" },
             pendingStmCount = json.optInt("pending_stm_count", 0),
+            codeDiffs = codeDiffs,
+            webSources = webSources,
         )
     }
 
@@ -792,8 +826,13 @@ class PezoApiClient(
 
     suspend fun updateUiConfig(
         themePreset: String? = null,
+        accentColor: String? = null,
+        primaryColor: String? = null,
         fontScale: Float? = null,
         density: String? = null,
+        bubbleStyle: String? = null,
+        showMascot: Boolean? = null,
+        followSystemTheme: Boolean? = null,
         showModeBar: Boolean? = null,
         defaultVoice: String? = null,
         language: String? = null,
@@ -801,8 +840,13 @@ class PezoApiClient(
     ): UiConfigItem = withContext(Dispatchers.IO) {
         val body = JSONObject().put("reset", reset)
         if (themePreset != null) body.put("theme_preset", themePreset)
+        if (!accentColor.isNullOrBlank()) body.put("accent_color", accentColor.trim())
+        if (!primaryColor.isNullOrBlank()) body.put("primary_color", primaryColor.trim())
         if (fontScale != null) body.put("font_scale", fontScale.toDouble())
         if (density != null) body.put("density", density)
+        if (!bubbleStyle.isNullOrBlank()) body.put("bubble_style", bubbleStyle.trim())
+        if (showMascot != null) body.put("show_mascot", showMascot)
+        if (followSystemTheme != null) body.put("follow_system_theme", followSystemTheme)
         if (showModeBar != null) body.put("show_mode_bar", showModeBar)
         if (!defaultVoice.isNullOrBlank()) body.put("default_voice", defaultVoice.trim())
         if (!language.isNullOrBlank()) body.put("language", language.trim())
@@ -1175,13 +1219,16 @@ class PezoApiClient(
     }
 
     private fun parseUiConfig(o: JSONObject): UiConfigItem = UiConfigItem(
-        themePreset = o.optString("theme_preset", "obsidian"),
-        accentColor = o.optString("accent_color", "#2DD4BF"),
-        primaryColor = o.optString("primary_color", "#7C6AFF"),
-        surfaceColor = o.optString("surface_color", "#12141D"),
-        bgColor = o.optString("bg_color", "#090A0F"),
+        themePreset = o.optString("theme_preset", "paper"),
+        accentColor = o.optString("accent_color", "#0D9488"),
+        primaryColor = o.optString("primary_color", "#4F46E5"),
+        surfaceColor = o.optString("surface_color", "#F6F8FB"),
+        bgColor = o.optString("bg_color", "#FFFFFF"),
         fontScale = o.optDouble("font_scale", 1.0).toFloat(),
         density = o.optString("density", "comfortable"),
+        bubbleStyle = o.optString("bubble_style", "rounded"),
+        showMascot = o.optBoolean("show_mascot", true),
+        followSystemTheme = o.optBoolean("follow_system_theme", false),
         showModeBar = o.optBoolean("show_mode_bar", true),
         showMcpStrip = o.optBoolean("show_mcp_strip", true),
         showThinkingCards = o.optBoolean("show_thinking_cards", true),

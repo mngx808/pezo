@@ -17,9 +17,13 @@ import com.pezo.agent.api.MemoryNodeItem
 import com.pezo.agent.api.NeuralGraphSnapshot
 import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
+import com.pezo.agent.api.SelfFileDiffItem
 import com.pezo.agent.api.SelfLearningRuleItem
 import com.pezo.agent.api.SkillItem
 import com.pezo.agent.api.SynapseItem
+import com.pezo.agent.api.UiConfigItem
+import com.pezo.agent.api.WebSearchItem
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -615,5 +619,143 @@ class UiVisualQaTest {
         assertTrue("Locale must switch to English", !LocaleHelper.isArabic(app))
         LocaleHelper.applyAndPersist(app, "ar")
         assertTrue("Locale must switch back to Arabic", LocaleHelper.isArabic(app))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ar-w360dp-h780dp-xxhdpi")
+    fun renderAndVerify12Phase2UiAndCards() {
+        // 1) Verify WCAG AA contrast (>= 4.5) for all 5 Light & Dark presets
+        val presets = listOf("paper", "ivory", "sky", "obsidian", "emerald")
+        for (preset in presets) {
+            val colors = PezoThemeEngine.resolve(UiConfigItem(themePreset = preset), isSystemNight = false)
+            val bgContrast = PezoThemeEngine.contrastRatio(colors.textPrimary, colors.bg)
+            val bubbleContrast = PezoThemeEngine.contrastRatio(colors.agentBubbleText, colors.agentBubbleBg)
+            assertTrue("Preset $preset text/bg contrast too low: $bgContrast", bgContrast >= 4.5)
+            assertTrue("Preset $preset agent bubble contrast too low: $bubbleContrast", bubbleContrast >= 4.5)
+        }
+
+        // 2) Launch MainActivity in Light Paper preset with interactive cards & cumulative Artifact Pill
+        val mainCtrl = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val main = mainCtrl.get()
+        main.applyUiConfig(UiConfigItem(themePreset = "paper", bubbleStyle = "rounded", showMascot = true))
+
+        assertTrue("Top artifact pill must exist", main.binding.btnArtifactsPill.visibility == View.VISIBLE)
+        assertEquals("Scroll-to-bottom FAB starts hidden at bottom", View.GONE, main.binding.fabScrollBottom.visibility)
+        assertEquals(View.VISIBLE, main.binding.pezoMascotView.visibility)
+
+        // Toggle mascot states & verify hide/show
+        main.binding.pezoMascotView.setState(PezoMascotView.MascotState.THINKING)
+        main.binding.pezoMascotView.setState(PezoMascotView.MascotState.SPEAKING)
+        main.binding.pezoMascotView.setState(PezoMascotView.MascotState.ERROR)
+        main.binding.pezoMascotView.setState(PezoMascotView.MascotState.IDLE)
+        main.applyUiConfig(UiConfigItem(themePreset = "paper", showMascot = false))
+        assertEquals(View.GONE, main.binding.pezoMascotView.visibility)
+        main.applyUiConfig(UiConfigItem(themePreset = "paper", showMascot = true))
+        assertEquals(View.VISIBLE, main.binding.pezoMascotView.visibility)
+
+        val longReport = buildString {
+            append("## ملخص الترقية المعمارية\n")
+            append("تم التحقق من تكامل المكونات الأساسية في الواجهة الفاتحة مع دعم العربية RTL وتقنيات عزل BiDi. ".repeat(10))
+            append("\n\n## تفاصيل الأداء والتوافق\n")
+            append("حافظت جميع القوالب الخمسة على تباين ألوان مرتفع مع ظهور البطاقات التفاعلية وشريط المخرجات التراكمي. ".repeat(9))
+            append("\n\n## الخطوات القادمة\n")
+            append("الاستعداد للمرحلة الثالثة وإصدار النسخة النهائية v0.8.0.")
+        }
+        assertTrue("Report fixture must be >= 900 chars", longReport.length >= 900)
+
+        val userMsg = ChatMessageItem(
+            id = "p2-u1",
+            sender = "You",
+            text = "راجع التغييرات واعرض تقريراً مع تعديل الكود",
+            isAgent = false,
+        )
+        val docMsg = ChatMessageItem(
+            id = "p2-a1",
+            sender = "بيزو",
+            text = longReport,
+            isAgent = true,
+            modelMeta = "Paper • Markwon BiDi",
+            docArtifact = SessionArtifactStore.detectDocArtifact(longReport),
+            webSources = listOf(
+                WebSearchItem("Pezo Repo", "https://github.com/mngx808/pezo", "Official repository", "web"),
+            ),
+        )
+        val diffMsg = ChatMessageItem(
+            id = "p2-a2",
+            sender = "بيزو",
+            text = "تم تحديث منطق المحرك في `agent.rs` بنجاح.",
+            isAgent = true,
+            modelMeta = "Self-Dev Diff",
+            codeDiffs = listOf(
+                SelfFileDiffItem("crates/pezo-core/src/agent.rs", "modified", 12, 3, "+fn ok()\n-fn old()"),
+            ),
+        )
+
+        main.artifactStore.clear()
+        main.artifactStore.collectFromMessage(docMsg)
+        main.artifactStore.collectFromMessage(diffMsg)
+        main.updateArtifactsPill()
+
+        assertTrue("Cumulative Artifact Pill must hold >= 3 items", main.artifactStore.totalCount >= 3)
+        assertTrue("Artifact Pill text must contain 📚", main.binding.btnArtifactsPill.text.toString().contains("📚"))
+
+        main.adapter.replaceAll(listOf(userMsg, docMsg, diffMsg))
+
+        // Verify ViewHolder interactivity & cards directly
+        val userHolder = main.adapter.createViewHolder(main.binding.rvChat, 0)
+        main.adapter.onBindViewHolder(userHolder, 0)
+        assertTrue("User bubble text must be selectable", userHolder.binding.tvUserMessage.isTextSelectable)
+        assertEquals(View.VISIBLE, userHolder.binding.btnUserCopy.visibility)
+        assertEquals(View.VISIBLE, userHolder.binding.btnUserEditResend.visibility)
+
+        val docHolder = main.adapter.createViewHolder(main.binding.rvChat, 0)
+        main.adapter.onBindViewHolder(docHolder, 1)
+        assertEquals(View.VISIBLE, docHolder.binding.cardDocArtifact.visibility)
+        assertEquals(View.VISIBLE, docHolder.binding.btnCopyLabel.visibility)
+        assertEquals(View.VISIBLE, docHolder.binding.btnRegenerate.visibility)
+        assertEquals(View.VISIBLE, docHolder.binding.tvReadAloudLabel.visibility)
+
+        val diffHolder = main.adapter.createViewHolder(main.binding.rvChat, 0)
+        main.adapter.onBindViewHolder(diffHolder, 2)
+        assertEquals(View.VISIBLE, diffHolder.binding.cardCodeDiff.visibility)
+        assertEquals("+12", diffHolder.binding.tvDiffAdded.text.toString())
+        assertEquals("-3", diffHolder.binding.tvDiffRemoved.text.toString())
+
+        main.binding.tvStatus.text = "● v0.8.0 • Paper Light • ${main.artifactStore.totalCount} مخرجات"
+        val lightRoot = simulateInsetsAndLayout(main)
+        val topBounds = viewBoundsInRoot(main.binding.btnOpenDrawer, lightRoot)
+        val sendBounds = viewBoundsInRoot(main.binding.btnSend, lightRoot)
+        assertTrue("Light top bar overlaps status bar! top=${topBounds[1]}", topBounds[1] >= STATUS_BAR_H)
+        assertTrue("Light composer overlaps nav bar! bottom=${sendBounds[3]}", sendBounds[3] <= SCREEN_H - NAV_BAR_H)
+        renderWithSystemBars(lightRoot, "15_phase2_light_paper_cards.png")
+
+        // 3) Render Dark Obsidian with bordered bubbles
+        main.applyUiConfig(UiConfigItem(themePreset = "obsidian", bubbleStyle = "bordered", showMascot = true))
+        main.binding.tvStatus.text = "● v0.8.0 • Obsidian Dark • Bordered"
+        val darkRoot = simulateInsetsAndLayout(main)
+        renderWithSystemBars(darkRoot, "16_phase2_dark_obsidian.png")
+
+        // 4) Launch Appearance Studio and verify live interactive state updates
+        val studioCtrl = Robolectric.buildActivity(AppearanceStudioActivity::class.java).create().start().visible()
+        val studio = studioCtrl.get()
+        studio.binding.btnThemeIvory.performClick()
+        studio.binding.btnBubbleBordered.performClick()
+        studio.binding.btnDensityCompact.performClick()
+        val initialMascot = studio.draftConfig.showMascot
+        studio.binding.switchShowMascot.performClick()
+        assertEquals(!initialMascot, studio.draftConfig.showMascot)
+        studio.binding.switchShowMascot.performClick()
+        assertEquals(initialMascot, studio.draftConfig.showMascot)
+
+        assertEquals("ivory", studio.draftConfig.themePreset)
+        assertEquals("bordered", studio.draftConfig.bubbleStyle)
+        assertEquals("compact", studio.draftConfig.density)
+
+        val studioRoot = simulateInsetsAndLayout(studio)
+        val studioToolbarBounds = viewBoundsInRoot(studio.binding.toolbarStudio, studioRoot)
+        val studioSaveBounds = viewBoundsInRoot(studio.binding.btnStudioSave, studioRoot)
+        assertTrue("Studio toolbar overlaps status bar! top=${studioToolbarBounds[1]}", studioToolbarBounds[1] >= STATUS_BAR_H)
+        assertTrue("Studio save button overlaps nav bar! bottom=${studioSaveBounds[3]}", studioSaveBounds[3] <= SCREEN_H - NAV_BAR_H)
+        renderWithSystemBars(studioRoot, "17_phase2_appearance_studio.png")
     }
 }

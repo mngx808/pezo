@@ -7,36 +7,81 @@
     android:layout_marginBottom="10dp"
     android:orientation="vertical">
 
-    <!-- User Bubble Container (End Aligned) -->
+    <!-- User Bubble Wrapper (End Aligned) + Interactive Action Bar -->
     <LinearLayout
-        android:id="@+id/userBubble"
+        android:id="@+id/userBubbleWrapper"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="end"
-        android:layout_marginStart="48dp"
-        android:background="@drawable/bg_bubble_user"
-        android:orientation="vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="10dp"
-        android:visibility="gone">
+        android:layout_marginStart="42dp"
+        android:gravity="end"
+        android:orientation="vertical">
 
-        <!-- Optional Attached Files / Images Pills -->
         <LinearLayout
-            android:id="@+id/llUserAttachments"
+            android:id="@+id/userBubble"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:orientation="horizontal"
-            android:visibility="gone" />
+            android:background="@drawable/bg_bubble_user"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="10dp"
+            android:visibility="gone">
 
-        <TextView
-            android:id="@+id/tvUserMessage"
+            <!-- Optional Attached Files / Images Pills -->
+            <LinearLayout
+                android:id="@+id/llUserAttachments"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:orientation="horizontal"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvUserMessage"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/pezo_text_primary"
+                android:textDirection="anyRtl"
+                android:textIsSelectable="true"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- Compact Arabic Action Bar under User Messages -->
+        <LinearLayout
+            android:id="@+id/llUserActionBar"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:lineSpacingExtra="2dp"
-            android:textColor="@color/pezo_text_primary"
-            android:textDirection="anyRtl"
-            android:textSize="15sp" />
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnUserCopy"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginEnd="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="9dp"
+                android:text="@string/msg_copy"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnUserEditResend"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="9dp"
+                android:text="@string/msg_edit_resend"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Agent Bubble Container (Start Aligned) -->
@@ -45,7 +90,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="start"
-        android:layout_marginEnd="20dp"
+        android:layout_marginEnd="14dp"
         android:background="@drawable/bg_bubble_agent"
         android:orientation="vertical"
         android:padding="14dp"
@@ -70,7 +115,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="7dp"
-                android:text="Pezo"
+                android:text="بيزو"
                 android:textColor="@color/pezo_accent"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />
@@ -119,7 +164,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:text="Thinking… (tap to expand)"
+                    android:text="سلسلة التفكير… (اضغط للتوسيع)"
                     android:textColor="@color/pezo_gold"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -139,11 +184,12 @@
                 android:lineSpacingExtra="2dp"
                 android:textColor="@color/pezo_text_secondary"
                 android:textDirection="anyRtl"
+                android:textIsSelectable="true"
                 android:textSize="12sp"
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Agent Tool Execution Badges (Read PDF ✓, Vision ✓, Web Fetch ✓, Auto-Learned ✓) -->
+        <!-- Agent Tool Execution Badges -->
         <HorizontalScrollView
             android:id="@+id/scrollToolBadges"
             android:layout_width="match_parent"
@@ -185,7 +231,139 @@
             android:scaleType="fitCenter"
             android:visibility="gone" />
 
-        <!-- Main Agent Reply Text -->
+        <!-- Interactive Doc Card (for long structured reports / generated docs) -->
+        <LinearLayout
+            android:id="@+id/cardDocArtifact"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_marginEnd="8dp"
+                    android:contentDescription="Document"
+                    android:src="@drawable/ic_pdf" />
+
+                <TextView
+                    android:id="@+id/tvDocCardTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="تقرير مفصّل"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvDocCardSnippet"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textDirection="anyRtl"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnOpenDocCard"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:text="@string/doc_open_btn"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Interactive Code Diff Card (`<> N files changed`) -->
+        <LinearLayout
+            android:id="@+id/cardCodeDiff"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="11dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:fontFamily="monospace"
+                android:text="&lt;&gt;"
+                android:textColor="@color/pezo_accent"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvDiffCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="1 ملف معدّل"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvDiffAdded"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:fontFamily="monospace"
+                        android:text="+0"
+                        android:textColor="#16A34A"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDiffRemoved"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:text="-0"
+                        android:textColor="#DC2626"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/btnOpenDiffCard"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/diff_open_btn"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Main Agent Reply Text (Rendered via Markwon + Arabic BiDi + inline pills) -->
         <TextView
             android:id="@+id/tvAgentMessage"
             android:layout_width="match_parent"
@@ -196,6 +374,14 @@
             android:textDirection="anyRtl"
             android:textIsSelectable="true"
             android:textSize="15sp" />
+
+        <!-- Extra LTR Code Block Cards + interleaved prose rendered by MarkdownBiDiRenderer -->
+        <LinearLayout
+            android:id="@+id/llAgentExtraBlocks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
 
         <!-- Compact STM→LTM Consolidated & Linked Card with 1-Tap Undo -->
         <LinearLayout
@@ -215,7 +401,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="Consolidated &amp; Linked"
+                android:text="تم دمج الذاكرة"
                 android:textColor="@color/pezo_accent"
                 android:textDirection="anyRtl"
                 android:textSize="11.5sp" />
@@ -229,7 +415,7 @@
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
-                android:text="Undo"
+                android:text="@string/diff_rollback"
                 android:textColor="@color/pezo_gold"
                 android:textSize="11sp"
                 app:cornerRadius="8dp"
@@ -244,14 +430,14 @@
             android:layout_marginTop="8dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="▶ نفّذ الخطة في المهام (Execute in Tasks)"
+            android:text="▶ نفّذ الخطة في المهام"
             android:textSize="12sp"
             android:textStyle="bold"
             android:visibility="gone"
             app:backgroundTint="@color/pezo_primary"
             app:cornerRadius="10dp" />
 
-        <!-- Action Row: Copy + Speaker Read Aloud + Optional Safety Gate Approve/Reject -->
+        <!-- Interactive Agent Action Row: Copy | Regenerate | Play/Stop Audio | Approve/Reject -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -261,32 +447,71 @@
 
             <ImageButton
                 android:id="@+id/btnCopy"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
                 android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="Copy"
-                android:padding="7dp"
+                android:contentDescription="@string/msg_copy"
+                android:padding="6dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_copy"
                 app:tint="@color/pezo_text_secondary" />
 
+            <TextView
+                android:id="@+id/btnCopyLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="2dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:text="@string/msg_copy"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRegenerate"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="8dp"
+                android:text="@string/msg_regenerate"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
             <ImageButton
                 android:id="@+id/btnReadAloud"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="8dp"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="قراءة صوتية"
-                android:padding="7dp"
+                android:contentDescription="@string/msg_play_audio"
+                android:padding="6dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_volume_up"
                 app:tint="@color/pezo_accent" />
 
+            <TextView
+                android:id="@+id/tvReadAloudLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="2dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:text="@string/msg_play_audio"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
             <ProgressBar
                 android:id="@+id/pbReadAloudLoading"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:layout_marginStart="8dp"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginStart="6dp"
                 android:indeterminateTint="@color/pezo_accent"
                 android:visibility="gone" />
 
@@ -299,11 +524,11 @@
                 android:id="@+id/btnApprove"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="34dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:text="@string/approve"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:visibility="gone"
                 app:backgroundTint="@color/pezo_success"
                 app:cornerRadius="10dp" />
@@ -312,13 +537,13 @@
                 android:id="@+id/btnReject"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="34dp"
                 android:layout_marginStart="6dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:text="@string/reject"
                 android:textColor="@color/pezo_danger"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:visibility="gone"
                 app:cornerRadius="10dp"
                 app:strokeColor="@color/pezo_danger" />

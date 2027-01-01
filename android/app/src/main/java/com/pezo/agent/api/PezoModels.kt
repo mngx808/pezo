@@ -104,6 +104,8 @@ data class ChatResponse(
     val suggestedMode: String? = null,
     val executablePlan: String? = null,
     val pendingStmCount: Int = 0,
+    val codeDiffs: List<SelfFileDiffItem> = emptyList(),
+    val webSources: List<WebSearchItem> = emptyList(),
 )
 
 data class ChatSessionItem(
@@ -283,13 +285,16 @@ data class SelfPublishResult(
 )
 
 data class UiConfigItem(
-    val themePreset: String = "obsidian",
-    val accentColor: String = "#2DD4BF",
-    val primaryColor: String = "#7C6AFF",
-    val surfaceColor: String = "#12141D",
-    val bgColor: String = "#090A0F",
+    val themePreset: String = "paper",
+    val accentColor: String = "#0D9488",
+    val primaryColor: String = "#4F46E5",
+    val surfaceColor: String = "#F6F8FB",
+    val bgColor: String = "#FFFFFF",
     val fontScale: Float = 1.0f,
     val density: String = "comfortable",
+    val bubbleStyle: String = "rounded",
+    val showMascot: Boolean = true,
+    val followSystemTheme: Boolean = false,
     val showModeBar: Boolean = true,
     val showMcpStrip: Boolean = true,
     val showThinkingCards: Boolean = true,

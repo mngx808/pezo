@@ -8,14 +8,18 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.ui.MainActivity
+import com.pezo.agent.worker.PezoCheckpointWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,15 +34,17 @@ import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.zip.ZipInputStream
 
 /**
- * Keeps Pezo alive on Android with a persistent low-priority notification and supervises
- * the embedded Rust `libpezo_core.so` binary strictly on `127.0.0.1:7420`:
- * - Extracts `assets/pezo_self_source.zip` into `filesDir/pezo_core/pezo_source` (preserving any
- *   user/agent-modified files tracked in `.pezo/backups/baseline/`).
- * - Continuously drains stdout/stderr so the OS pipe buffer never fills or deadlocks the core.
- * - Auto-restarts `libpezo_core.so` with exponential backoff if it exits unexpectedly.
+ * Supervises Pezo's embedded Rust `libpezo_core.so` strictly while explicitly started by the user:
+ * - Always returns `START_NOT_STICKY` so Android NEVER auto-restarts Pezo in the background.
+ * - Provides Termux-style ongoing notification with Pezo's real icon:
+ *   1) Live `PARTIAL_WAKE_LOCK` toggle (`تفعيل قفل منع السكون` ↔ `تحرير قفل منع السكون`), OFF by default.
+ *   2) Clean Exit (`خروج`) releasing WakeLock, cancelling timers, stopping core & removing notification.
+ * - Runs STM idle-check timer ONLY while this service is actively running.
  */
 class PezoForegroundService : Service() {
 
@@ -48,7 +54,11 @@ class PezoForegroundService : Service() {
         const val MEDIA_CHANNEL_ID = "pezo_media_playback_channel"
         const val NOTIFICATION_ID = 7420
         const val MEDIA_NOTIFICATION_ID = 7421
+        const val WAKELOCK_TAG = "Pezo::AgentWakeLock"
+
         const val ACTION_STOP = "com.pezo.agent.ACTION_STOP_SERVICE"
+        const val ACTION_EXIT = "com.pezo.agent.ACTION_EXIT"
+        const val ACTION_TOGGLE_WAKELOCK = "com.pezo.agent.ACTION_TOGGLE_WAKELOCK"
         const val ACTION_RESTART = "com.pezo.agent.ACTION_RESTART_SERVICE"
         const val ACTION_MEDIA_UPDATE = "com.pezo.agent.ACTION_MEDIA_UPDATE"
         const val ACTION_MEDIA_PLAY_PAUSE = "com.pezo.agent.ACTION_MEDIA_PLAY_PAUSE"
@@ -58,6 +68,12 @@ class PezoForegroundService : Service() {
         const val EXTRA_MEDIA_LOADING = "extra_media_loading"
         const val EXTRA_MEDIA_TITLE = "extra_media_title"
         const val EXTRA_MEDIA_VOICE = "extra_media_voice"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isWakeLockHeld = MutableStateFlow(false)
+        val isWakeLockHeld: StateFlow<Boolean> = _isWakeLockHeld.asStateFlow()
 
         private val _isCoreHealthy = MutableStateFlow(false)
         val isCoreHealthy: StateFlow<Boolean> = _isCoreHealthy.asStateFlow()
@@ -71,6 +87,7 @@ class PezoForegroundService : Service() {
         }
 
         fun restart(context: Context) {
+            if (!_isRunning.value) return
             val intent = Intent(context, PezoForegroundService::class.java).apply {
                 action = ACTION_RESTART
             }
@@ -85,6 +102,8 @@ class PezoForegroundService : Service() {
             title: String,
             voiceLabel: String,
         ) {
+            // Never wake the service up just to clear a media notification.
+            if (!active && !_isRunning.value) return
             val intent = Intent(context, PezoForegroundService::class.java).apply {
                 action = ACTION_MEDIA_UPDATE
                 putExtra(EXTRA_MEDIA_ACTIVE, active)
@@ -105,12 +124,21 @@ class PezoForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var supervisorJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var stmIdleTimerJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var embeddedCoreProcess: Process? = null
+    @Volatile private var exitedCleanly: Boolean = false
+
+    internal var currentBaseStatus: String = "جارٍ تشغيل نواة بيزو محلياً…"
+    internal var lastNotification: Notification? = null
 
     override fun onCreate() {
         super.onCreate()
+        exitedCleanly = false
+        _isRunning.value = true
         ensureNotificationChannel()
-        val notif = buildNotification("جارٍ تشغيل نواة بيزو محلياً…")
+        val notif = buildNotification(currentBaseStatus)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -126,15 +154,19 @@ class PezoForegroundService : Service() {
         }
         startSupervisor()
         startHeartbeatLoop()
+        startStmIdleTimerLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         when (intent?.action) {
-            ACTION_STOP -> {
-                nm.cancel(MEDIA_NOTIFICATION_ID)
-                stopCoreProcess()
-                stopSelf()
+            ACTION_EXIT, ACTION_STOP -> {
+                performCleanExit(nm)
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_WAKELOCK -> {
+                toggleWakeLock()
+                nm.notify(NOTIFICATION_ID, buildNotification(currentBaseStatus))
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
@@ -166,15 +198,79 @@ class PezoForegroundService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Intentionally NO auto-restart logic. User controls lifecycle via Exit or app launch.
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseWakeLock()
+        cancelInternalTimers()
         stopCoreProcess()
+        _isRunning.value = false
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun performCleanExit(nm: NotificationManager) {
+        if (exitedCleanly) return
+        exitedCleanly = true
+        runCatching { (application as? PezoApp)?.voiceController?.stopPlayback() }
+        nm.cancel(MEDIA_NOTIFICATION_ID)
+        nm.cancel(NOTIFICATION_ID)
+        releaseWakeLock()
+        cancelInternalTimers()
+        stopCoreProcess()
+        runCatching { PezoCheckpointWorker.cancelAll(this) }
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        _isRunning.value = false
+        stopSelf()
+    }
+
+    private fun toggleWakeLock() {
+        if (_isWakeLockHeld.value || wakeLock?.isHeld == true) {
+            releaseWakeLock()
+        } else {
+            acquireWakeLock()
+        }
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
+                setReferenceCounted(false)
+            }.also { wakeLock = it }
+            if (!wl.isHeld) {
+                wl.acquire()
+            }
+            _isWakeLockHeld.value = true
+        }.onFailure {
+            Log.w(TAG, "WakeLock acquire failed: ${it.message}")
+            _isWakeLockHeld.value = false
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        }
+        wakeLock = null
+        _isWakeLockHeld.value = false
+    }
+
+    private fun cancelInternalTimers() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        stmIdleTimerJob?.cancel()
+        stmIdleTimerJob = null
     }
 
     private fun startSupervisor() {
@@ -194,7 +290,7 @@ class PezoForegroundService : Service() {
             }
 
             var backoffMs = 1_500L
-            while (isActive) {
+            while (isActive && !exitedCleanly) {
                 try {
                     val pb = ProcessBuilder(coreBin.absolutePath, "serve", "--bind", "127.0.0.1:7420")
                         .directory(dataDir)
@@ -217,7 +313,6 @@ class PezoForegroundService : Service() {
                     _lastCoreError.value = null
                     Log.i(TAG, "Spawned Pezo Core on 127.0.0.1:7420")
 
-                    // CRITICAL: Continuously drain stdout/stderr so the pipe buffer never blocks the Rust server!
                     val logJob = scope.launch {
                         runCatching {
                             proc.inputStream.bufferedReader().forEachLine { line ->
@@ -228,7 +323,7 @@ class PezoForegroundService : Service() {
 
                     var healthy = false
                     for (attempt in 1..25) {
-                        if (!isActive || !proc.isAlive) break
+                        if (!isActive || exitedCleanly || !proc.isAlive) break
                         val ok = runCatching { app.api.getHealth().ok }.getOrDefault(false)
                         if (ok) {
                             healthy = true
@@ -237,10 +332,11 @@ class PezoForegroundService : Service() {
                         delay(300L)
                     }
 
-                    if (healthy) {
+                    if (healthy && !exitedCleanly) {
                         _isCoreHealthy.value = true
                         backoffMs = 1_500L
-                        nm.notify(NOTIFICATION_ID, buildNotification("Pezo Core running locally"))
+                        currentBaseStatus = "نواة بيزو تعمل محلياً"
+                        nm.notify(NOTIFICATION_ID, buildNotification(currentBaseStatus))
                     }
 
                     val exitCode = proc.waitFor()
@@ -255,7 +351,7 @@ class PezoForegroundService : Service() {
                     Log.e(TAG, "Pezo Core supervisor error", e)
                 }
 
-                if (!isActive) break
+                if (!isActive || exitedCleanly) break
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
             }
@@ -284,7 +380,6 @@ class PezoForegroundService : Service() {
                             val outFile = File(selfDir, rel)
                             val canonicalOut = outFile.canonicalPath
                             if (canonicalOut.startsWith(canonicalRoot)) {
-                                // Preserve any file Pezo itself modified (tracked in baseline backup dir)
                                 val hasBaseline = File(baselineDir, rel).isFile
                                 if (!hasBaseline || !outFile.isFile) {
                                     outFile.parentFile?.mkdirs()
@@ -321,21 +416,49 @@ class PezoForegroundService : Service() {
     }
 
     private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
         val app = application as PezoApp
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        scope.launch {
-            while (isActive) {
-                val summary = runCatching {
+        heartbeatJob = scope.launch {
+            while (isActive && !exitedCleanly) {
+                currentBaseStatus = runCatching {
                     val h = app.api.getHealth()
                     _isCoreHealthy.value = h.ok
-                    val pending = if (h.pendingApprovals > 0) " • ${h.pendingApprovals} approval(s)!" else ""
-                    "Active • ${h.nodes} memories • ${h.activeSandboxes} MCPs$pending"
+                    val pending = if (h.pendingApprovals > 0) " • ${h.pendingApprovals} موافقة" else ""
+                    "نواة بيزو تعمل محلياً • ${h.nodes} ذاكرة$pending"
                 }.getOrElse {
                     _isCoreHealthy.value = false
-                    "Standby • Waiting for localhost core (${app.keyStore.getBaseUrl()})"
+                    "بانتظار النواة المحلية"
                 }
-                nm.notify(NOTIFICATION_ID, buildNotification(summary))
+                if (!exitedCleanly) {
+                    nm.notify(NOTIFICATION_ID, buildNotification(currentBaseStatus))
+                }
                 delay(60_000L)
+            }
+        }
+    }
+
+    /** Runs STM idle consolidation check strictly while the user-started service is alive. */
+    private fun startStmIdleTimerLoop() {
+        stmIdleTimerJob?.cancel()
+        val app = application as PezoApp
+        stmIdleTimerJob = scope.launch {
+            while (isActive && !exitedCleanly) {
+                delay(5 * 60_000L)
+                if (!isActive || exitedCleanly || !_isCoreHealthy.value) continue
+                runCatching {
+                    val url = URL("${app.keyStore.getBaseUrl().trimEnd('/')}/memory/stm/idle-check")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                    conn.outputStream.use { it.write("""{"idle_seconds":300,"session_end":false}""".toByteArray()) }
+                    conn.responseCode
+                    conn.disconnect()
+                }
             }
         }
     }
@@ -364,28 +487,48 @@ class PezoForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(contentText: String): Notification {
+    internal fun buildNotification(baseStatus: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val stopIntent = PendingIntent.getService(
+        val wakeIntent = PendingIntent.getService(
+            this,
+            10,
+            Intent(this, PezoForegroundService::class.java).apply { action = ACTION_TOGGLE_WAKELOCK },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val exitIntent = PendingIntent.getService(
             this,
             1,
-            Intent(this, PezoForegroundService::class.java).apply { action = ACTION_STOP },
+            Intent(this, PezoForegroundService::class.java).apply { action = ACTION_EXIT },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val wlHeld = _isWakeLockHeld.value
+        val statusText = if (wlHeld) "$baseStatus (قفل منع السكون مُفعّل)" else baseStatus
+        val wakeLabel = if (wlHeld) "تحرير قفل منع السكون" else "تفعيل قفل منع السكون"
+        val largeIcon = runCatching { BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher) }.getOrNull()
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("مساعد بيزو الذاتي")
-            .setContentText(contentText)
+            .setSmallIcon(R.drawable.ic_pezo_notification)
+            .apply { if (largeIcon != null) setLargeIcon(largeIcon) }
+            .setContentTitle("بيزو • النواة المحلية")
+            .setContentText(statusText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopIntent)
+            .addAction(
+                if (wlHeld) android.R.drawable.ic_lock_idle_lock else android.R.drawable.ic_lock_lock,
+                wakeLabel,
+                wakeIntent,
+            )
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "خروج", exitIntent)
             .build()
+            .also { lastNotification = it }
     }
 
     private fun buildMediaNotification(
@@ -422,7 +565,7 @@ class PezoForegroundService : Service() {
         val actionIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
 
         return NotificationCompat.Builder(this, MEDIA_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setSmallIcon(R.drawable.ic_pezo_notification)
             .setContentTitle(title.ifBlank { "رد بيزو الصوتي" })
             .setContentText(statusText)
             .setOngoing(playing || loading)

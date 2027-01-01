@@ -2,18 +2,15 @@ package com.pezo.agent.worker
 
 import android.content.Context
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.pezo.agent.PezoApp
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.sync.BrainSyncManager
-import java.util.concurrent.TimeUnit
 
 /**
- * Periodic 15-minute WorkManager job ensuring background survival and syncing
- * `pezo_brain.db` + `state.json` checkpoints locally with zero cloud minutes burned.
+ * Legacy checkpoint sync worker retained only to safely drain/cancel any previously
+ * scheduled periodic work from v0.7. Never starts or revives `PezoForegroundService`.
  */
 class PezoCheckpointWorker(
     appContext: Context,
@@ -21,30 +18,25 @@ class PezoCheckpointWorker(
 ) : CoroutineWorker(appContext, params) {
 
     companion object {
-        private const val UNIQUE_WORK_NAME = "pezo_checkpoint_sync_15m"
+        const val UNIQUE_WORK_NAME = "pezo_checkpoint_sync_15m"
 
-        fun schedulePeriodic(context: Context) {
-            val request = PeriodicWorkRequestBuilder<PezoCheckpointWorker>(15, TimeUnit.MINUTES)
-                .build()
-            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-                UNIQUE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                request,
-            )
+        fun cancelAll(context: Context) {
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(UNIQUE_WORK_NAME)
+            }
         }
     }
 
     override suspend fun doWork(): Result {
+        // Strict no-auto-start policy: never wake or start Pezo in the background.
+        if (!PezoForegroundService.isRunning.value) {
+            return Result.success()
+        }
         val app = applicationContext as? PezoApp ?: return Result.success()
-
-        // Ensure foreground service stays alive if the OS reclaimed it.
-        runCatching { PezoForegroundService.start(applicationContext) }
-
-        // Pull latest WAL-checkpointed pezo_brain.db + state.json snapshot from localhost core.
-        val synced = runCatching {
+        runCatching {
             BrainSyncManager(applicationContext, app.api).snapshotFromCore()
         }
-
-        return if (synced.isSuccess) Result.success() else Result.retry()
+        return Result.success()
     }
 }

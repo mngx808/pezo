@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pezo.agent.PezoApp
@@ -34,8 +35,10 @@ import com.pezo.agent.api.CustomProviderItem
 import com.pezo.agent.api.McpServerItem
 import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
+import com.pezo.agent.api.SelfFileDiffItem
 import com.pezo.agent.api.UiConfigItem
 import com.pezo.agent.api.UiNavigationActionItem
+import com.pezo.agent.api.WebSearchItem
 import com.pezo.agent.databinding.ActivityMainBinding
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.voice.AndroidSpeechTranscriber
@@ -61,6 +64,9 @@ class MainActivity : AppCompatActivity() {
 
     internal lateinit var binding: ActivityMainBinding
     internal lateinit var adapter: ChatAdapter
+    internal val artifactStore = SessionArtifactStore()
+    internal var currentThemeColors: PezoThemeColors = PezoThemeEngine.resolve(UiConfigItem(), isSystemNight = false)
+    private var editingMessageIndex: Int? = null
     private lateinit var voiceController: VoiceController
     private lateinit var speechTranscriber: AndroidSpeechTranscriber
 
@@ -97,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(
                     this,
-                    "Microphone permission is required for voice input",
+                    "إذن الميكروفون مطلوب للإدخال الصوتي",
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -126,7 +132,6 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // CRITICAL: prevent status bar & navigation bar / IME overlap on main screen AND drawer
         applySafeSystemBarInsets(
             binding.topBarContainer,
             binding.composerContainer,
@@ -150,23 +155,24 @@ class MainActivity : AppCompatActivity() {
         currentMode = PezoMode.fromId(app.keyStore.getSelectedMode())
         lastSeenKeysRevision = app.keyStore.getKeysRevision()
 
-        // Always keep ONE persistent session ID per conversation across retries & app restarts!
         currentSessionId = app.keyStore.getActiveSessionId() ?: UUID.randomUUID().toString().also {
             app.keyStore.setActiveSessionId(it)
         }
 
         setupChatList()
+        applyUiConfig(PezoThemeEngine.loadCachedConfig(app.keyStore))
         setupAudioPlayerBar()
         setupClickListeners()
         applyModeUi(currentMode)
         renderDrawerModePills()
         refreshBottomModelPills()
+        updateArtifactsPill()
         requestNotificationPermissionIfNeeded()
 
-        // Background survival (Foreground Service + 15-min WorkManager checkpoint sync)
+        // Strict no-auto-start policy: cancel any legacy v0.7 periodic worker; start core ONLY on explicit app open.
         runCatching {
+            PezoCheckpointWorker.cancelAll(this)
             PezoForegroundService.start(this)
-            PezoCheckpointWorker.schedulePeriodic(this)
         }
 
         showWelcomeOrRestoreSession()
@@ -191,6 +197,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyUiConfig(PezoThemeEngine.loadCachedConfig(app.keyStore))
         refreshBottomModelPills()
         val rev = app.keyStore.getKeysRevision()
         if (rev != lastSeenKeysRevision) {
@@ -250,7 +257,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWelcomeOrRestoreSession() {
         appendAgentMessage(
-            text = "أهلاً بك! أنا بيزو (Pezo v0.8 — المرحلة الأولى).\n• أستطيع البحث الحي في الإنترنت عبر `web_search` وتصفح النتائج داخل متصفح بيزو المشترك.\n• مشغّل صوت محسّن بـ 6 أصوات Edge Neural وشريط تقديم وتحكم بالسرعة مع التشغيل في الخلفية.\n• اضغط مطولاً على الميكروفون للتبديل بين الإملاء المباشر والتسجيل الصوتي، أو افتح أدوات CLI (OpenCode / agy) مباشرة من القائمة أو الشريط العلوي.",
+            text = "أهلاً بك! أنا بيزو (Pezo v0.8 — المرحلة الثانية).\n• مظهر فاتح افتراضي (`Paper`، `Ivory`، `Sky`) + استوديو مظهر وألوان كامل مع تميمة تفاعلية.\n• عرض Markdown متكامل بـ **Markwon** ودعم العربية RTL وعزل الأكواد والمصطلحات + فتح الروابط داخل متصفح بيزو.\n• تحكم كامل بالرسائل (نسخ، تعديل وإعادة إرسال، إعادة توليد، تشغيل الصوت)، وبطاقات المستندات وتعديلات الكود + زر `📚` لمخرجات الجلسة التراكمية.",
             modelMeta = "Pezo Core v0.8 • جاهز",
             mode = currentMode,
         )
@@ -276,6 +283,9 @@ class MainActivity : AppCompatActivity() {
                     mode = currentMode,
                 )
             }
+            artifactStore.clear()
+            mapped.forEach { artifactStore.collectFromMessage(it) }
+            updateArtifactsPill()
             adapter.replaceAll(mapped)
             binding.rvChat.scrollToPosition(mapped.lastIndex)
         }
@@ -288,9 +298,79 @@ class MainActivity : AppCompatActivity() {
             onReject = { id -> handleApproval(id, false) },
             onUndoConsolidation = { batchId -> handleUndoConsolidation(batchId) },
             onExecutePlanInTasks = { plan -> executePlanInTasks(plan) },
+            onEditResend = { msg, pos -> beginEditMessage(msg, pos) },
+            onRegenerate = { msg, pos -> regenerateReply(msg, pos) },
+            onOpenLink = { url -> openInternalBrowser(url) },
+            onRollbackFile = { path -> handleRollbackFile(path) },
         )
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.rvChat.adapter = adapter
+        binding.rvChat.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val canScrollDown = recyclerView.canScrollVertically(1)
+                binding.fabScrollBottom.visibility = if (canScrollDown) View.VISIBLE else View.GONE
+            }
+        })
+    }
+
+    internal fun updateArtifactsPill() {
+        binding.btnArtifactsPill.text = "📚 ${artifactStore.totalCount}"
+    }
+
+    private fun openInternalBrowser(url: String) {
+        if (BrowserActivity.isBlockedUrl(url)) {
+            Toast.makeText(this, "تم حظر رابط غير آمن: $url", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(
+            Intent(this, BrowserActivity::class.java)
+                .putExtra(BrowserActivity.EXTRA_INITIAL_URL, url),
+        )
+    }
+
+    private fun beginEditMessage(msg: ChatMessageItem, pos: Int) {
+        editingMessageIndex = pos
+        binding.llEditingBanner.visibility = View.VISIBLE
+        binding.etPrompt.setText(msg.text)
+        binding.etPrompt.setSelection(msg.text.length)
+        binding.etPrompt.requestFocus()
+    }
+
+    private fun cancelEditMode() {
+        editingMessageIndex = null
+        binding.llEditingBanner.visibility = View.GONE
+    }
+
+    private fun regenerateReply(msg: ChatMessageItem, pos: Int) {
+        val snap = adapter.snapshot()
+        val prevUserIdx = (pos - 1 downTo 0).firstOrNull { !snap[it].isAgent }
+        if (prevUserIdx == null) {
+            Toast.makeText(this, "لا توجد رسالة مستخدم سابقة لإعادة التوليد", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val promptText = snap[prevUserIdx].text
+        adapter.trimFrom(pos)
+        sendPrompt(promptText, appendUserBubble = false)
+    }
+
+    private fun handleRollbackFile(path: String?) {
+        lifecycleScope.launch {
+            runCatching { app.api.rollbackSelfDev(path) }
+                .onSuccess { res ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "↩️ تم التراجع عن ${res.restoredCount} ملف بنجاح",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "فشل التراجع: ${err.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+        }
     }
 
     private fun setupClickListeners() {
@@ -303,8 +383,24 @@ class MainActivity : AppCompatActivity() {
             val modes = PezoMode.entries
             val next = modes[(modes.indexOf(currentMode) + 1) % modes.size]
             selectMode(next)
-            Toast.makeText(this, "Pezo Mode: ${next.label} (${next.arLabel})", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "الوضع: ${next.arLabel} (${next.label})", Toast.LENGTH_SHORT).show()
         }
+        binding.btnArtifactsPill.setOnClickListener {
+            hideOverlays()
+            ArtifactsBottomSheet(
+                store = artifactStore,
+                colors = currentThemeColors,
+                onOpenLink = { url -> openInternalBrowser(url) },
+                onRollbackFile = { path -> handleRollbackFile(path) },
+            ).show(supportFragmentManager, "artifacts_sheet")
+        }
+        binding.fabScrollBottom.setOnClickListener {
+            if (adapter.itemCount > 0) {
+                binding.rvChat.smoothScrollToPosition(adapter.itemCount - 1)
+            }
+            binding.fabScrollBottom.visibility = View.GONE
+        }
+        binding.btnCancelEdit.setOnClickListener { cancelEditMode() }
         binding.btnOpenBrain.setOnClickListener {
             startActivity(
                 Intent(this, NeuralBrainActivity::class.java)
@@ -315,7 +411,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
         }
 
-        // Bottom Composer Tier 1 Pills (Claude Code / Gemini style)
+        // Bottom Composer Tier 1 Pills
         binding.btnBottomModelPill.setOnClickListener { toggleRisingModelPopover() }
         binding.btnBottomDifficultyPill.setOnClickListener { toggleRisingModelPopover() }
         binding.btnCloseRisingPopover.setOnClickListener {
@@ -328,6 +424,9 @@ class MainActivity : AppCompatActivity() {
             McpDrawerBottomSheet {
                 refreshHealthAndActiveMcps()
             }.show(supportFragmentManager, "mcp_drawer")
+        }
+        binding.btnQuickAppearance.setOnClickListener {
+            startActivity(Intent(this, AppearanceStudioActivity::class.java))
         }
 
         // Multimodal Attach Tray
@@ -369,6 +468,11 @@ class MainActivity : AppCompatActivity() {
                 val finalPrompt = prompt.ifEmpty { "حلل المرفقات دي واديني ملخص واضح." }
                 binding.etPrompt.text.clear()
                 hideOverlays()
+                val editIdx = editingMessageIndex
+                if (editIdx != null) {
+                    adapter.trimFrom(editIdx)
+                    cancelEditMode()
+                }
                 sendPrompt(finalPrompt)
             }
         }
@@ -417,6 +521,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         // Drawer Bottom Hub Navigation
+        binding.navAppearance.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, AppearanceStudioActivity::class.java))
+        }
         binding.navBrain.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             startActivity(
@@ -497,10 +605,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyModeUi(mode: PezoMode) {
+        val c = currentThemeColors
         binding.ivTopPezoAvatar.setImageResource(mode.avatarRes)
         binding.ivDrawerPezoAvatar.setImageResource(mode.avatarRes)
+        binding.pezoMascotView.setState(PezoMascotView.MascotState.IDLE)
+        binding.pezoMascotView.setAccentColor(c.accent)
+        binding.pezoMascotView.setLightBackdrop(c.isLight)
+        binding.pezoMascotView.visibility = if (c.showMascot) View.VISIBLE else View.GONE
         binding.tvActiveModeBadge.text = "${mode.arLabel} • ${mode.label}"
-        binding.tvDrawerModeDesc.text = "Mode: ${mode.arLabel} (${mode.label})"
+        binding.tvDrawerModeDesc.text = "الوضع: ${mode.arLabel} (${mode.label})"
 
         val dp = resources.displayMetrics.density
         val modeButtons = listOf(
@@ -512,10 +625,10 @@ class MainActivity : AppCompatActivity() {
         for ((btn, m) in modeButtons) {
             val active = m == mode
             val accent = McpIconResolver.parseAccentColor(m.accentHex)
-            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFF9CA3B8.toInt())
+            btn.setTextColor(if (active) (if (c.isLight) c.textPrimary else 0xFFFFFFFF.toInt()) else c.textSecondary)
             btn.background = GradientDrawable().apply {
                 cornerRadius = 12f * dp
-                setColor(if (active) (accent and 0x00FFFFFF) or 0x3D000000 else 0x00000000)
+                setColor(if (active) (accent and 0x00FFFFFF) or (if (c.isLight) 0x26000000 else 0x3D000000) else 0x00000000)
                 if (active) {
                     setStroke((1.2f * dp).toInt(), accent)
                 }
@@ -527,6 +640,7 @@ class MainActivity : AppCompatActivity() {
         val container = binding.llDrawerModePills
         container.removeAllViews()
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
 
         for (mode in PezoMode.entries) {
             val active = mode == currentMode
@@ -535,12 +649,24 @@ class MainActivity : AppCompatActivity() {
                 text = "${mode.label} · ${mode.arLabel}"
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFF9CA3B8.toInt())
+                setTextColor(
+                    if (active) {
+                        if (c.isLight) c.textPrimary else 0xFFFFFFFF.toInt()
+                    } else {
+                        c.textSecondary
+                    },
+                )
                 setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
                 background = GradientDrawable().apply {
                     cornerRadius = 16f * dp
-                    setColor(if (active) (accent and 0x00FFFFFF) or 0x33000000 else 0xFF151824.toInt())
-                    setStroke((1.2f * dp).toInt(), if (active) accent else 0xFF23283D.toInt())
+                    setColor(
+                        if (active) {
+                            (accent and 0x00FFFFFF) or (if (c.isLight) 0x26000000 else 0x33000000)
+                        } else {
+                            c.surfaceElevated
+                        },
+                    )
+                    setStroke((1.2f * dp).toInt(), if (active) accent else c.stroke)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -619,6 +745,14 @@ class MainActivity : AppCompatActivity() {
         val container = binding.llPulseModels
         container.removeAllViews()
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
+        val amberColor = if (c.isLight) android.graphics.Color.parseColor("#B45309") else android.graphics.Color.parseColor("#F5B841")
+        val amberSoftBg = if (c.isLight) android.graphics.Color.parseColor("#FEF3C7") else 0x1CF5B841
+        val amberStroke = if (c.isLight) android.graphics.Color.parseColor("#D97706") else 0x88F5B841.toInt()
+        val primarySoftBg = (c.primary and 0x00FFFFFF) or (if (c.isLight) 0x1A000000 else 0x22000000)
+
+        binding.tvPulseHeader.setTextColor(c.accent)
+        binding.tvDifficultyNote.setTextColor(c.textSecondary)
 
         // Auto Smart Pick banner row
         val autoRow = LinearLayout(this).apply {
@@ -627,8 +761,8 @@ class MainActivity : AppCompatActivity() {
             setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 12f * dp
-                setColor(0x227C6AFF)
-                setStroke((1 * dp).toInt(), 0xFF7C6AFF.toInt())
+                setColor(primarySoftBg)
+                setStroke((1 * dp).toInt(), c.primary)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -648,7 +782,7 @@ class MainActivity : AppCompatActivity() {
         }
         val autoText = TextView(this).apply {
             text = "✦ Auto Smart Pick (Best Verified Live Model)"
-            setTextColor(0xFFF8FAFC.toInt())
+            setTextColor(c.textPrimary)
             textSize = 12f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -666,10 +800,10 @@ class MainActivity : AppCompatActivity() {
                 setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
                 background = GradientDrawable().apply {
                     cornerRadius = 12f * dp
-                    setColor(if (isSelected) 0xFF1F2438.toInt() else 0xFF131622.toInt())
+                    setColor(if (isSelected) c.pillBg else c.surface)
                     setStroke(
                         (if (isSelected) 1.5f else 1f).let { (it * dp).toInt() },
-                        if (isSelected) 0xFF2DD4BF.toInt() else 0xFF23283D.toInt(),
+                        if (isSelected) c.accent else c.stroke,
                     )
                 }
                 layoutParams = LinearLayout.LayoutParams(
@@ -690,7 +824,7 @@ class MainActivity : AppCompatActivity() {
             }
             val titleTv = TextView(this).apply {
                 text = (if (isSelected) "● " else "") + item.label
-                setTextColor(if (isSelected) 0xFF2DD4BF.toInt() else 0xFFF8FAFC.toInt())
+                setTextColor(if (isSelected) c.accent else c.textPrimary)
                 textSize = 13f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -704,7 +838,7 @@ class MainActivity : AppCompatActivity() {
             }.joinToString(" • ")
             val subTv = TextView(this).apply {
                 text = caps
-                setTextColor(0xFF9CA3B8.toInt())
+                setTextColor(c.textSecondary)
                 textSize = 11f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -714,11 +848,17 @@ class MainActivity : AppCompatActivity() {
 
             val rightBadge = TextView(this).apply {
                 text = if (item.live && item.latencyMs > 0) "${item.latencyMs}ms" else item.badge.ifBlank { "Ready" }
-                setTextColor(if (item.live) 0xFF2DD4BF.toInt() else 0xFFF5B841.toInt())
+                setTextColor(if (item.live) c.accent else amberColor)
                 textSize = 10.5f
                 maxLines = 1
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setBackgroundResource(if (item.live) R.drawable.bg_pill_teal else R.drawable.bg_pill_gold)
+                background = PezoThemeEngine.createRoundedBox(
+                    if (item.live) c.pillBg else amberSoftBg,
+                    if (item.live) c.accent else amberStroke,
+                    10f,
+                    dp,
+                    0.9f,
+                )
                 setPadding((8 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
             }
 
@@ -732,6 +872,10 @@ class MainActivity : AppCompatActivity() {
         val strip = binding.llDifficultyTiers
         strip.removeAllViews()
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
+        val amberColor = if (c.isLight) android.graphics.Color.parseColor("#B45309") else android.graphics.Color.parseColor("#F5B841")
+        val amberSoftBg = if (c.isLight) android.graphics.Color.parseColor("#FEF3C7") else 0x1CF5B841
+        val amberStroke = if (c.isLight) android.graphics.Color.parseColor("#D97706") else 0x88F5B841.toInt()
 
         val levels = model.thinkingLevels.ifEmpty { listOf("off") }
         var activeLevel = app.keyStore.getThinkingEffort().lowercase()
@@ -746,6 +890,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "${model.label}: ${levels.size} reasoning tiers unlocked (${model.providerLabel})"
         }
+        binding.tvDifficultyNote.setTextColor(c.textSecondary)
 
         for (lvl in levels) {
             val isSelected = lvl.equals(activeLevel, ignoreCase = true)
@@ -762,12 +907,12 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 maxLines = 1
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(if (isSelected) 0xFF090A0F.toInt() else 0xFFF5B841.toInt())
+                setTextColor(if (isSelected) (if (c.isLight) android.graphics.Color.WHITE else 0xFF090A0F.toInt()) else amberColor)
                 setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
                 background = GradientDrawable().apply {
                     cornerRadius = 10f * dp
-                    setColor(if (isSelected) 0xFFF5B841.toInt() else 0x1CF5B841)
-                    setStroke((1 * dp).toInt(), 0x88F5B841.toInt())
+                    setColor(if (isSelected) amberColor else amberSoftBg)
+                    setStroke((1 * dp).toInt(), amberStroke)
                 }
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = (6 * dp).toInt()
@@ -973,14 +1118,17 @@ class MainActivity : AppCompatActivity() {
         app.keyStore.setActiveSessionId(currentSessionId)
         stagedAttachments.clear()
         renderStagedAttachments()
+        cancelEditMode()
+        artifactStore.clear()
+        updateArtifactsPill()
         adapter.replaceAll(
             listOf(
                 ChatMessageItem(
                     id = UUID.randomUUID().toString(),
-                    sender = "Pezo",
-                    text = "محادثة جديدة جاهزة بوضع ${currentMode.label} (${currentMode.arLabel}). اسألني أي حاجة أو أرفق ملفاتك!",
+                    sender = "بيزو",
+                    text = "محادثة جديدة جاهزة بوضع ${currentMode.arLabel} (${currentMode.label}). اسألني أي حاجة أو وجّهني!",
                     isAgent = true,
-                    modelMeta = "Pezo Core v0.7 • New Chat",
+                    modelMeta = "Pezo Core v0.8 • محادثة جديدة",
                     mode = currentMode,
                 ),
             ),
@@ -1028,6 +1176,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildSessionRow(session: ChatSessionItem, isArchived: Boolean): View {
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
         val isCurrent = session.id == currentSessionId
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1035,8 +1184,8 @@ class MainActivity : AppCompatActivity() {
             setPadding((10 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 10f * dp
-                setColor(if (isCurrent) 0xFF1D2235.toInt() else 0xFF12141D.toInt())
-                setStroke((1 * dp).toInt(), if (isCurrent) 0xFF7C6AFF.toInt() else 0xFF1C2030.toInt())
+                setColor(if (isCurrent) c.pillBg else c.surfaceElevated)
+                setStroke((1 * dp).toInt(), if (isCurrent) c.primary else c.stroke)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1051,7 +1200,7 @@ class MainActivity : AppCompatActivity() {
         val titleTv = TextView(this).apply {
             val prefix = if (session.pinned) "📌 " else ""
             text = "$prefix${session.title}"
-            setTextColor(if (isCurrent) 0xFFF8FAFC.toInt() else 0xFFD0D6E8.toInt())
+            setTextColor(c.textPrimary)
             textSize = 12.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1214,22 +1363,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendPrompt(prompt: String) {
+    private fun sendPrompt(prompt: String, appendUserBubble: Boolean = true) {
         val attachmentsToSend = ArrayList(stagedAttachments)
         val attachmentNames = attachmentsToSend.map { it.name }
         stagedAttachments.clear()
         renderStagedAttachments()
 
-        appendUserMessage(prompt, attachmentNames)
+        if (appendUserBubble) {
+            appendUserMessage(prompt, attachmentNames)
+        }
         binding.btnSend.isEnabled = false
 
         // Animate Pezo into Thinking expression while awaiting reply!
         binding.ivTopPezoAvatar.setImageResource(PezoMode.PLAN.avatarRes)
+        binding.pezoMascotView.setState(PezoMascotView.MascotState.THINKING)
         binding.tvActiveModeBadge.text = "يفكّر بيزو…"
 
         val provider = app.keyStore.getSelectedProvider()
         val model = app.keyStore.getSelectedModel()
         val thinking = app.keyStore.getThinkingEffort()
+        var hadError = false
 
         lifecycleScope.launch {
             if (prompt.startsWith("/task ", ignoreCase = true)) {
@@ -1240,13 +1393,13 @@ class MainActivity : AppCompatActivity() {
                             append("🔄 دورة الوكيل المستمرة (${res.stagesCount}/10 مراحل مكتملة):\n")
                             append(res.summary)
                             if (!res.deliverablePath.isNullOrBlank()) {
-                                append("\n\n📁 ملف النتيجة (المرحلة 7): ").append(res.deliverablePath)
+                                append("\n\n📄 تم حفظ نتيجة المهمة.")
                             }
                             if (!res.learnedLesson.isNullOrBlank()) {
-                                append("\n🧠 تم التعلم (المرحلة 8): ").append(res.learnedLesson)
+                                append("\n🧠 تم التعلم: ").append(res.learnedLesson)
                             }
                             if (!res.nextTaskProposal.isNullOrBlank()) {
-                                append("\n\n➡️ المهمة التالية المقترحة (المرحلة 10):\n").append(res.nextTaskProposal)
+                                append("\n\n➡️ المهمة التالية المقترحة:\n").append(res.nextTaskProposal)
                             }
                         }
                         appendAgentMessage(
@@ -1258,7 +1411,10 @@ class MainActivity : AppCompatActivity() {
                         )
                         refreshHealthAndActiveMcps()
                     }
-                    .onFailure { err -> appendReadableError(err) }
+                    .onFailure { err ->
+                        hadError = true
+                        appendReadableError(err)
+                    }
             } else {
                 runCatching {
                     app.api.chat(
@@ -1292,11 +1448,13 @@ class MainActivity : AppCompatActivity() {
                             generatedImageB64 = res.generatedImageB64,
                             consolidation = res.consolidation,
                             executablePlan = res.executablePlan,
+                            codeDiffs = res.codeDiffs,
+                            webSources = res.webSources,
                         )
                         if (!res.learnedRule.isNullOrBlank()) {
                             Toast.makeText(
                                 this@MainActivity,
-                                "✦ Auto-learned: ${res.learnedRule}",
+                                "✦ تعلّم تلقائياً: ${res.learnedRule}",
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
@@ -1320,15 +1478,23 @@ class MainActivity : AppCompatActivity() {
                         refreshHealthAndActiveMcps()
                         refreshDrawerSessions()
                     }
-                    .onFailure { err -> appendReadableError(err) }
+                    .onFailure { err ->
+                        hadError = true
+                        appendReadableError(err)
+                    }
             }
-            applyModeUi(currentMode)
+            if (!hadError) {
+                applyModeUi(currentMode)
+            } else {
+                binding.tvActiveModeBadge.text = "${currentMode.arLabel} • خطأ"
+                binding.pezoMascotView.setState(PezoMascotView.MascotState.ERROR)
+            }
             binding.btnSend.isEnabled = true
         }
     }
 
     private fun appendReadableError(err: Throwable) {
-        val raw = err.message ?: "Unknown error"
+        val raw = err.message ?: "خطأ غير معروف"
         val hint = if (
             raw.contains("No LLM API key", ignoreCase = true) ||
             raw.contains("not configured", ignoreCase = true) ||
@@ -1339,9 +1505,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             ""
         }
+        binding.pezoMascotView.setState(PezoMascotView.MascotState.ERROR)
         appendAgentMessage(
             text = "⚠️ تعذر إتمام الطلب:\n$raw$hint",
-            modelMeta = "Connection / Auth Notice",
+            modelMeta = "تنبيه اتصال / صلاحية",
             mode = currentMode,
         )
     }
@@ -1699,6 +1866,9 @@ class MainActivity : AppCompatActivity() {
                     TtsPhase.IDLE -> {
                         binding.audioPlayerBar.visibility = View.GONE
                         adapter.setTtsState(null, loading = false)
+                        if (binding.btnSend.isEnabled) {
+                            binding.pezoMascotView.setState(PezoMascotView.MascotState.IDLE)
+                        }
                     }
                     TtsPhase.LOADING -> {
                         binding.audioPlayerBar.visibility = View.VISIBLE
@@ -1709,6 +1879,7 @@ class MainActivity : AppCompatActivity() {
                         binding.seekAudioProgress.isEnabled = false
                         binding.tvAudioElapsed.text = "0:00"
                         binding.tvAudioDuration.text = "0:00"
+                        binding.pezoMascotView.setState(PezoMascotView.MascotState.SPEAKING)
                         adapter.setTtsState(st.messageId, loading = true)
                     }
                     TtsPhase.PLAYING, TtsPhase.PAUSED -> {
@@ -1726,6 +1897,9 @@ class MainActivity : AppCompatActivity() {
                         binding.seekAudioProgress.max = maxDur
                         binding.seekAudioProgress.progress = st.positionMs.coerceIn(0, maxDur)
                         binding.seekAudioProgress.isEnabled = st.durationMs > 0
+                        binding.pezoMascotView.setState(
+                            if (playing) PezoMascotView.MascotState.SPEAKING else PezoMascotView.MascotState.IDLE,
+                        )
                         adapter.setTtsState(st.messageId, loading = false)
                     }
                 }
@@ -1831,23 +2005,30 @@ class MainActivity : AppCompatActivity() {
         generatedImageB64: String? = null,
         consolidation: ConsolidationReportItem? = null,
         executablePlan: String? = null,
+        codeDiffs: List<SelfFileDiffItem> = emptyList(),
+        webSources: List<WebSearchItem> = emptyList(),
     ) {
-        adapter.append(
-            ChatMessageItem(
-                id = UUID.randomUUID().toString(),
-                sender = "Pezo",
-                text = text,
-                isAgent = true,
-                thinking = thinking,
-                modelMeta = modelMeta,
-                pendingApprovalId = pendingApprovalId,
-                toolsUsed = toolsUsed,
-                mode = mode,
-                generatedImageB64 = generatedImageB64,
-                consolidation = consolidation,
-                executablePlan = executablePlan,
-            ),
+        val msg = ChatMessageItem(
+            id = UUID.randomUUID().toString(),
+            sender = "بيزو",
+            text = text,
+            isAgent = true,
+            thinking = thinking,
+            modelMeta = modelMeta,
+            pendingApprovalId = pendingApprovalId,
+            toolsUsed = toolsUsed,
+            mode = mode,
+            generatedImageB64 = generatedImageB64,
+            consolidation = consolidation,
+            executablePlan = executablePlan,
+            docArtifact = SessionArtifactStore.detectDocArtifact(text),
+            codeDiffs = codeDiffs,
+            webSources = webSources,
         )
+        if (artifactStore.collectFromMessage(msg) > 0) {
+            updateArtifactsPill()
+        }
+        adapter.append(msg)
         binding.rvChat.scrollToPosition(adapter.itemCount - 1)
     }
 
@@ -1863,26 +2044,111 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun applyUiConfig(cfg: UiConfigItem) {
-        val bgColor = runCatching { android.graphics.Color.parseColor(cfg.bgColor) }
-            .getOrDefault(0xFF090A0F.toInt())
-        val surfaceColor = runCatching { android.graphics.Color.parseColor(cfg.surfaceColor) }
-            .getOrDefault(0xFF12141D.toInt())
-        binding.drawerLayout.setBackgroundColor(bgColor)
-        binding.topBarContainer.setBackgroundColor(surfaceColor)
+        PezoThemeEngine.cacheConfig(app.keyStore, cfg)
+        val c = PezoThemeEngine.resolve(cfg, PezoThemeEngine.isSystemNightMode(this))
+        currentThemeColors = c
+        val dp = resources.displayMetrics.density
+
+        PezoThemeEngine.applySystemBarAppearance(this, c.isLight)
+        binding.drawerLayout.setBackgroundColor(c.bg)
+        binding.rootChat.setBackgroundColor(c.bg)
+        binding.topBarContainer.setBackgroundColor(c.surface)
+        binding.tvTopTitle.setTextColor(c.textPrimary)
+        binding.tvStatus.setTextColor(c.textSecondary)
+        binding.tvActiveModeBadge.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 10f, dp, 0.8f)
+        binding.tvActiveModeBadge.setTextColor(c.accent)
+        binding.btnArtifactsPill.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 14f, dp, 1f)
+        binding.btnArtifactsPill.setTextColor(c.accent)
+
+        binding.btnOpenDrawer.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
+        binding.btnOpenDrawer.imageTintList = ColorStateList.valueOf(c.textPrimary)
+        binding.btnOpenBrain.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
+        binding.btnOpenBrain.imageTintList = ColorStateList.valueOf(c.primary)
+        binding.btnApiKeys.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
+
+        binding.pezoMascotView.visibility = if (c.showMascot) View.VISIBLE else View.GONE
+        binding.pezoMascotView.setAccentColor(c.accent)
+        binding.pezoMascotView.setLightBackdrop(c.isLight)
+
+        binding.activeMcpStripScroll.setBackgroundColor(c.surface)
+        binding.composerContainer.setBackgroundColor(c.bg)
+        binding.composerCard.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 24f, dp, 1.2f)
+        binding.llModeSwitcherBar.background = PezoThemeEngine.createRoundedBox(c.surface, c.stroke, 14f, dp, 1f)
+        binding.audioPlayerBar.background = PezoThemeEngine.createRoundedBox(c.surface, c.stroke, 16f, dp, 1f)
+        binding.tvAudioNowPlaying.setTextColor(c.textPrimary)
+        binding.tvAudioElapsed.setTextColor(c.textSecondary)
+        binding.tvAudioDuration.setTextColor(c.textSecondary)
+
+        val amberColor = if (c.isLight) android.graphics.Color.parseColor("#B45309") else android.graphics.Color.parseColor("#F5B841")
+        val amberSoftBg = if (c.isLight) android.graphics.Color.parseColor("#FEF3C7") else android.graphics.Color.parseColor("#2A2210")
+        binding.btnBottomModelPill.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 12f, dp, 0.9f)
+        binding.btnBottomModelPill.setTextColor(c.accent)
+        binding.btnBottomDifficultyPill.background = PezoThemeEngine.createRoundedBox(amberSoftBg, amberColor, 12f, dp, 0.9f)
+        binding.btnBottomDifficultyPill.setTextColor(amberColor)
+        binding.btnToolsDrawer.background = PezoThemeEngine.createRoundedBox(c.iconCircleBg, c.stroke, 12f, dp, 0.8f)
+        binding.btnToolsDrawer.setTextColor(c.textSecondary)
+        binding.btnQuickCliManager.background = PezoThemeEngine.createRoundedBox(c.iconCircleBg, c.stroke, 12f, dp, 0.8f)
+        binding.btnQuickCliManager.setTextColor(amberColor)
+        binding.btnQuickAppearance.background = PezoThemeEngine.createRoundedBox(c.iconCircleBg, c.stroke, 12f, dp, 0.8f)
+        binding.btnQuickAppearance.setTextColor(c.primary)
+
+        binding.risingModelPopover.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 16f, dp, 1.2f)
+        binding.attachTray.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 16f, dp, 1.2f)
+        binding.llEditingBanner.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 10f, dp, 1f)
+
+        binding.btnAttachToggle.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
+        binding.btnAttachToggle.imageTintList = ColorStateList.valueOf(c.textPrimary)
+        binding.btnMic.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
+        binding.btnMic.imageTintList = ColorStateList.valueOf(c.textPrimary)
+        binding.btnSend.background = PezoThemeEngine.createCircleDrawable(c.primary)
+        binding.fabScrollBottom.background = PezoThemeEngine.createCircleDrawable(c.primary, c.stroke, (1 * dp).toInt())
+
+        binding.etPrompt.setTextColor(c.textPrimary)
+        binding.etPrompt.setHintTextColor(c.textMuted)
+        binding.etPrompt.textSize = 15f * c.fontScale
+
+        binding.drawerPanel.setBackgroundColor(c.surface)
+        binding.tvDrawerTitle.setTextColor(c.textPrimary)
+        binding.tvDrawerModeDesc.setTextColor(c.accent)
+        binding.btnNewChat.backgroundTintList = ColorStateList.valueOf(c.primary)
+        binding.btnNewChat.setTextColor(android.graphics.Color.WHITE)
+        binding.etSearchChats.background = PezoThemeEngine.createRoundedBox(c.bg, c.stroke, 10f, dp, 1f)
+        binding.etSearchChats.setTextColor(c.textPrimary)
+        binding.etSearchChats.setHintTextColor(c.textMuted)
+        binding.tvArchiveHeader.setTextColor(c.textSecondary)
+        binding.tvNavCliManager.setTextColor(amberColor)
+        tintDrawerRowText(binding.navAppearance, c.primary)
+        listOf(
+            binding.navBrain,
+            binding.navSkills,
+            binding.navSelfDev,
+            binding.navTerminal,
+            binding.navBrowser,
+            binding.navMcpStore,
+            binding.navApiKeys,
+        ).forEach { tintDrawerRowText(it, c.textPrimary) }
 
         binding.llModeSwitcherBar.visibility = if (cfg.showModeBar) View.VISIBLE else View.GONE
         if (!cfg.showMcpStrip) {
             binding.activeMcpStripScroll.visibility = View.GONE
         }
 
-        val scale = cfg.fontScale.coerceIn(0.8f, 1.4f)
-        adapter.setFontScale(scale)
-        binding.etPrompt.textSize = 15f * scale
+        adapter.applyTheme(c)
+        applyModeUi(currentMode)
+        renderDrawerModePills()
+    }
+
+    private fun tintDrawerRowText(row: LinearLayout, color: Int) {
+        for (i in 0 until row.childCount) {
+            (row.getChildAt(i) as? TextView)?.setTextColor(color)
+        }
     }
 
     private fun handlePendingUiActions(actions: List<UiNavigationActionItem>) {
         for (act in actions) {
             when (act.target.lowercase()) {
+                "appearance", "theme", "studio" ->
+                    startActivity(Intent(this, AppearanceStudioActivity::class.java))
                 "api_keys", "keys", "providers" ->
                     startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
                 "brain", "neural_brain", "ltm" -> {

@@ -10,12 +10,17 @@
 | المرحلة | العنوان | الحالة |
 |---|---|---|
 | **Phase 1** | المحرك الأساسي، البحث الحقيقي في الإنترنت وإصلاح جميع أعطال الجهاز | ✅ مكتملة ومُتحقق منها (Completed & Verified) |
-| **Phase 2** | واجهة فاتحة بمستوى Antigravity، استوديو المظهر، والبطاقات التفاعلية | ⏳ بانتظار Phase 1 |
-| **Phase 3** | القوة الكاملة للوكيل وإصدار `v0.8.0` النهائي | ⏳ بانتظار Phase 2 |
+| **Phase 2** | واجهة فاتحة بمستوى Antigravity، استوديو المظهر، البطاقات التفاعلية، وإصلاح التشغيل التلقائي + WakeLock | ✅ مكتملة ومُتحقق منها (Completed & Verified) |
+| **Phase 3** | القوة الكاملة للوكيل وإصدار `v0.8.0` النهائي | ⏳ جاهز للتنفيذ (التالي) |
 
 > **إثبات التحقق الآلي للمرحلة الأولى (Phase 1 Verification):**
 > - **اختبارات Rust (`cargo test --workspace`):** `37 passed; 0 failed` (تشمل البحث الحي `web_search`، السقوط الاحتياطي عند `202`/`429`، الأصوات الـ 6 وتنقية المسارات/Markdown، قواعد منع تخمين الاسم ومنع المسارات الخام، رفض MCP غير المصادق `github`/`canva`، وتوجيه المزودين المخصصين).
 > - **اختبارات Android (`gradle --no-daemon testDebugUnitTest`):** `19 passed; 0 failed` (تشمل `VoiceAndSpeechTest`: 6، `BrowserOmniboxTest`: 2، `UiVisualQaTest`: 9 مع فحص `USAGE_MEDIA`، `SeekBar`، مدخل `OpenCode / agy`، اتجاه `LTR` للمتصفح، المزودين المخصصين، حالات MCP الصريحة، وتبديل اللغة `ar`/`en`، `PezoApiClientTest`: 1، `SmartKeyDetectorTest`: 1).
+>
+> **إثبات التحقق الآلي للمرحلة الثانية (Phase 2 Verification):**
+> - **اختبارات Rust (`cargo test --workspace`):** `38 passed; 0 failed` (تُضاف `phase2_light_dark_presets_bubble_style_and_mascot_persist` مع الحفاظ الكامل على جميع اختبارات المرحلة الأولى، وإرجاع `code_diffs` و`web_sources` في `ChatReply`).
+> - **اختبارات Android (`gradle --no-daemon testDebugUnitTest`):** `26 passed; 0 failed; 0 errors; 0 skipped` (`PezoForegroundServiceTest`: 2، `MarkdownBiDiRendererTest`: 3، `SessionArtifactStoreTest`: 1، `UiVisualQaTest`: 10 تشمل Light `Paper`/`Ivory`/`Sky` وDark `Obsidian`/`Emerald` بتباين WCAG >= 4.5 و`AppearanceStudioActivity` وبطاقات المستند/الفرق و`📚 N`، `VoiceAndSpeechTest`: 6، `BrowserOmniboxTest`: 2، `PezoApiClientTest`: 1، `SmartKeyDetectorTest`: 1).
+> - **ملاحظة صادقة:** التحقق تم آلياً عبر `cargo test` وRobolectric وGitHub Actions CI (لم يُجرَ اختبار على هاتف فعلي داخل هذه البيئة).
 
 ---
 
@@ -67,12 +72,13 @@
 
 ---
 
-## Phase 2 — Antigravity-Grade Light UI, Appearance Studio & Interactive Cards (التالي)
-- ثيمات فاتحة (`Paper`, `Ivory`, `Sky`) + Appearance Studio (أنماط الفقاعات، الكثافة، الخطوط، وتميمة Pezo التفاعلية) مربوطة بـ `update_ui_config`.
-- ترقية `Markwon` بدعم RTL عربي صحيح + شرائح BiDi للكود السطري + روابط قابلة للنقر تفتح في المتصفح الداخلي.
-- فقاعات محادثة قابلة للتحديد والنسخ والتعديل وإعادة التوليد.
-- شريط Artifact علوي دائم للجلسة (`📚 N` بأربعة تبويبات: Docs، Images/SVGs، Links، Code Diffs).
-- بطاقات `Doc Card` و`1 file changed` Diff cards + Composer عائم وزر النزول لأسفل.
+## Phase 2 — Antigravity-Grade Light UI, Appearance Studio & Interactive Cards (مكتملة ✅)
+- **إصلاح التشغيل التلقائي + إشعار WakeLock بأسلوب Termux:** حذف `BootReceiver`، إزالة `RECEIVE_BOOT_COMPLETED` (بما فيها المنقولة من `WorkManager` عبر `tools:node="remove"`)، إرجاع `START_NOT_STICKY`، إضافة `WAKE_LOCK` مع زر `تفعيل قفل منع السكون` ↔ `تحرير قفل منع السكون` (مُطفأ افتراضياً) وزر `خروج` نظيف وأيقونة بيزو الأحادية `ic_pezo_notification`.
+- ثيمات فاتحة (`Paper`, `Ivory`, `Sky`) + داكنة (`Obsidian`, `Emerald`) + تلقائي النظام + `AppearanceStudioActivity` (أنماط الفقاعات، الكثافة، الخطوط، وتميمة `PezoMascotView` التفاعلية بحالاتها الأربع) مربوطة ثنائياً بـ `update_ui_config`.
+- ترقية `Markwon 4.6.2` بدعم RTL عربي صحيح + شرائح BiDi للكود السطري (`\u2066...\u2069` و`RoundedCodePillSpan`) + بطاقات كود `LTR` بزر `نسخ` + روابط قابلة للنقر تفتح في `BrowserActivity`.
+- فقاعات محادثة قابلة للتحديد (`textIsSelectable`) مع شريط إجراءات (`نسخ` / `تعديل وإعادة إرسال` للمستخدم، `نسخ` / `إعادة توليد` / `تشغيل الصوت` لبيزو).
+- شريط Artifact علوي دائم للجلسة (`📚 N` عبر `SessionArtifactStore` بأربعة تبويبات: Docs، Images/SVGs، Links، Code Diffs).
+- بطاقات `Doc Card` و`1 ملف معدّل` Diff cards (مع عارض فرق ملوّن وزر `تراجع`) + Composer عائم وزر النزول لأسفل (`↓`).
 
 ---
 

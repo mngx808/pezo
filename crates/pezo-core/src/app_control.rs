@@ -58,6 +58,12 @@ pub struct UiConfig {
     pub font_scale: f32,
     #[serde(default = "default_density")]
     pub density: String,
+    #[serde(default = "default_bubble_style")]
+    pub bubble_style: String,
+    #[serde(default = "default_true")]
+    pub show_mascot: bool,
+    #[serde(default)]
+    pub follow_system_theme: bool,
     #[serde(default = "default_true")]
     pub show_mode_bar: bool,
     #[serde(default = "default_true")]
@@ -79,22 +85,25 @@ pub struct UiConfig {
 }
 
 fn default_theme() -> String {
-    "obsidian".into()
+    "paper".into()
 }
 fn default_accent() -> String {
-    "#2DD4BF".into()
+    "#0D9488".into()
 }
 fn default_primary() -> String {
-    "#7C6AFF".into()
+    "#4F46E5".into()
 }
 fn default_surface() -> String {
-    "#12141D".into()
+    "#F6F8FB".into()
 }
 fn default_bg() -> String {
-    "#090A0F".into()
+    "#FFFFFF".into()
 }
 fn default_density() -> String {
     "comfortable".into()
+}
+fn default_bubble_style() -> String {
+    "rounded".into()
 }
 fn default_voice() -> String {
     "ar-EG-SalmaNeural".into()
@@ -119,6 +128,9 @@ impl Default for UiConfig {
             bg_color: default_bg(),
             font_scale: 1.0,
             density: default_density(),
+            bubble_style: default_bubble_style(),
+            show_mascot: true,
+            follow_system_theme: false,
             show_mode_bar: true,
             show_mcp_strip: true,
             show_thinking_cards: true,
@@ -141,6 +153,9 @@ pub struct UiConfigPatch {
     pub bg_color: Option<String>,
     pub font_scale: Option<f32>,
     pub density: Option<String>,
+    pub bubble_style: Option<String>,
+    pub show_mascot: Option<bool>,
+    pub follow_system_theme: Option<bool>,
     pub show_mode_bar: Option<bool>,
     pub show_mcp_strip: Option<bool>,
     pub show_thinking_cards: Option<bool>,
@@ -481,33 +496,81 @@ impl AppControlManager {
 
         if let Some(theme) = patch.theme_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let t = theme.to_lowercase();
-            cfg.theme_preset = t.clone();
             match t.as_str() {
-                "midnight" => {
-                    cfg.bg_color = "#070B14".into();
-                    cfg.surface_color = "#0F172A".into();
-                    cfg.primary_color = "#3B82F6".into();
-                    cfg.accent_color = "#38BDF8".into();
+                "auto" | "system" | "تلقائي" => {
+                    cfg.follow_system_theme = true;
+                    cfg.theme_preset = "paper".into();
+                    cfg.bg_color = "#FFFFFF".into();
+                    cfg.surface_color = "#F6F8FB".into();
+                    cfg.primary_color = "#4F46E5".into();
+                    cfg.accent_color = "#0D9488".into();
                 }
-                "emerald" => {
+                "paper" | "light" | "فاتح" | "أبيض" | "ابيض" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "paper".into();
+                    cfg.bg_color = "#FFFFFF".into();
+                    cfg.surface_color = "#F6F8FB".into();
+                    cfg.primary_color = "#4F46E5".into();
+                    cfg.accent_color = "#0D9488".into();
+                }
+                "ivory" | "كريمي" | "دافئ" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "ivory".into();
+                    cfg.bg_color = "#FAF7F2".into();
+                    cfg.surface_color = "#F3ECE1".into();
+                    cfg.primary_color = "#B45309".into();
+                    cfg.accent_color = "#0F766E".into();
+                }
+                "sky" | "سماوي" | "أزرق" | "ازرق" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "sky".into();
+                    cfg.bg_color = "#F0F7FF".into();
+                    cfg.surface_color = "#E3EFFD".into();
+                    cfg.primary_color = "#2563EB".into();
+                    cfg.accent_color = "#0284C7".into();
+                }
+                "obsidian" | "dark" | "داكن" | "ليلي" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "obsidian".into();
+                    cfg.bg_color = "#090A0F".into();
+                    cfg.surface_color = "#12141D".into();
+                    cfg.primary_color = "#7C6AFF".into();
+                    cfg.accent_color = "#2DD4BF".into();
+                }
+                "emerald" | "زمردي" | "أخضر" | "اخضر" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "emerald".into();
                     cfg.bg_color = "#06110E".into();
                     cfg.surface_color = "#0D1F1A".into();
                     cfg.primary_color = "#10B981".into();
                     cfg.accent_color = "#34D399".into();
                 }
+                "midnight" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "midnight".into();
+                    cfg.bg_color = "#070B14".into();
+                    cfg.surface_color = "#0F172A".into();
+                    cfg.primary_color = "#3B82F6".into();
+                    cfg.accent_color = "#38BDF8".into();
+                }
                 "amber" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "amber".into();
                     cfg.bg_color = "#120D08".into();
                     cfg.surface_color = "#1E160E".into();
                     cfg.primary_color = "#F59E0B".into();
                     cfg.accent_color = "#FBBF24".into();
                 }
                 "crimson" => {
+                    cfg.follow_system_theme = false;
+                    cfg.theme_preset = "crimson".into();
                     cfg.bg_color = "#13090D".into();
                     cfg.surface_color = "#1F1016".into();
                     cfg.primary_color = "#F43F5E".into();
                     cfg.accent_color = "#FB7185".into();
                 }
                 _ => {
+                    cfg.theme_preset = default_theme();
                     cfg.bg_color = default_bg();
                     cfg.surface_color = default_surface();
                     cfg.primary_color = default_primary();
@@ -531,11 +594,27 @@ impl AppControlManager {
             cfg.font_scale = scale.clamp(0.8, 1.4);
         }
         if let Some(d) = patch.density.as_deref() {
-            cfg.density = if d.eq_ignore_ascii_case("compact") {
+            cfg.density = if d.eq_ignore_ascii_case("compact") || d.contains("مضغوط") {
                 "compact".into()
             } else {
                 "comfortable".into()
             };
+        }
+        if let Some(bs) = patch.bubble_style.as_deref() {
+            let b = bs.trim().to_lowercase();
+            cfg.bubble_style = if b == "flat" || b.contains("مسطح") || b.contains("عصري") {
+                "flat".into()
+            } else if b == "bordered" || b == "card" || b.contains("بطاق") || b.contains("إطار") || b.contains("اطار") {
+                "bordered".into()
+            } else {
+                "rounded".into()
+            };
+        }
+        if let Some(v) = patch.show_mascot {
+            cfg.show_mascot = v;
+        }
+        if let Some(v) = patch.follow_system_theme {
+            cfg.follow_system_theme = v;
         }
         if let Some(v) = patch.show_mode_bar {
             cfg.show_mode_bar = v;
@@ -655,6 +734,15 @@ impl AppControlManager {
                 how_to: "فعّل أو أوقف أي خادم MCP من أكثر من 1000 خادم بضغطة واحدة.".into(),
                 keywords: vec!["mcp".into(), "أدوات".into(), "متجر".into(), "canva".into(), "drive".into()],
             },
+            AppGuideEntry {
+                id: "appearance".into(),
+                title_ar: "استوديو المظهر والألوان".into(),
+                title_en: "Appearance Studio".into(),
+                screen: "appearance".into(),
+                location: "القائمة الجانبية → استوديو المظهر والألوان أو زر المظهر أعلى مربع الكتابة".into(),
+                how_to: "بدّل بين الثيمات الفاتحة (أبيض نقي، كريمي، سماوي) والداكنة (داكن، زمردي) أو تلقائي حسب النظام، وعدّل شكل الفقاعات والكثافة وحجم الخط وتميمة بيزو التفاعلية مع مزامنة فورية.".into(),
+                keywords: vec!["مظهر".into(), "ألوان".into(), "ثيم".into(), "فاتح".into(), "داكن".into(), "فقاعات".into(), "خط".into(), "appearance".into(), "theme".into(), "studio".into(), "paper".into(), "ivory".into(), "sky".into()],
+            },
         ];
 
         let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -767,5 +855,71 @@ mod tests {
         // App guide lookup
         let guide = reloaded.app_guide(Some("فلتر"));
         assert!(guide.iter().any(|g| g.id == "memory_stm_ltm"));
+    }
+
+    #[test]
+    fn phase2_light_dark_presets_bubble_style_and_mascot_persist() {
+        let dir = tempdir().unwrap();
+        let ctrl = AppControlManager::new(dir.path());
+
+        // Light-first default
+        let def = ctrl.ui_config();
+        assert_eq!(def.theme_preset, "paper");
+        assert_eq!(def.bg_color, "#FFFFFF");
+        assert_eq!(def.bubble_style, "rounded");
+        assert!(def.show_mascot);
+        assert!(!def.follow_system_theme);
+
+        // Arabic aliases & bubble style
+        let ivory = ctrl
+            .update_ui_config(UiConfigPatch {
+                theme_preset: Some("كريمي".into()),
+                bubble_style: Some("بطاقات".into()),
+                show_mascot: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ivory.theme_preset, "ivory");
+        assert_eq!(ivory.bg_color, "#FAF7F2");
+        assert_eq!(ivory.bubble_style, "bordered");
+        assert!(!ivory.show_mascot);
+
+        let sky = ctrl
+            .update_ui_config(UiConfigPatch {
+                theme_preset: Some("سماوي".into()),
+                bubble_style: Some("مسطح".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sky.theme_preset, "sky");
+        assert_eq!(sky.bg_color, "#F0F7FF");
+        assert_eq!(sky.bubble_style, "flat");
+
+        let obs = ctrl
+            .update_ui_config(UiConfigPatch {
+                theme_preset: Some("داكن".into()),
+                follow_system_theme: Some(true),
+                show_mascot: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(obs.theme_preset, "obsidian");
+        assert_eq!(obs.bg_color, "#090A0F");
+        assert!(obs.follow_system_theme);
+        assert!(obs.show_mascot);
+
+        // Reload from disk verifies persistence
+        let reloaded = AppControlManager::new(dir.path());
+        let persisted = reloaded.ui_config();
+        assert_eq!(persisted.theme_preset, "obsidian");
+        assert_eq!(persisted.bubble_style, "flat");
+        assert!(persisted.follow_system_theme);
+        assert!(persisted.show_mascot);
+
+        // App guide includes Appearance Studio
+        assert!(reloaded
+            .app_guide(Some("مظهر"))
+            .iter()
+            .any(|g| g.id == "appearance"));
     }
 }

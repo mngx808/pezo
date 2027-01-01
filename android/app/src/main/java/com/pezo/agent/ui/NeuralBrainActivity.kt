@@ -151,6 +151,9 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.btnBrainLangEn.alpha = if (!isAr) 1f else 0.6f
         binding.btnBrainLangAr.setOnClickListener { switchBrainLanguage(LocaleHelper.LANG_AR) }
         binding.btnBrainLangEn.setOnClickListener { switchBrainLanguage(LocaleHelper.LANG_EN) }
+        binding.btnOpenAppearanceStudio.setOnClickListener {
+            startActivity(Intent(this, AppearanceStudioActivity::class.java))
+        }
         binding.btnExportBrainBackup.setOnClickListener {
             lifecycleScope.launch {
                 runCatching { app.api.exportSyncBundle() }

@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome Pezo silhouette with left hexagon and right pentagon eye cutouts -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M2.2,10.2h1.3v4.4H2.2c-0.6,0 -1,-0.5 -1,-1.1v-2.2c0,-0.6 0.4,-1.1 1,-1.1z
+            M20.5,10.2h1.3c0.6,0 1,0.5 1,1.1v2.2c0,0.6 -0.4,1.1 -1,1.1h-1.3v-4.4z
+            M4.2,9.8C4.2,5.9 7.3,3.6 12,3.6s7.8,2.3 7.8,6.2v4.6c0,3.9 -3.1,6.2 -7.8,6.2s-7.8,-2.3 -7.8,-6.2z
+            M8.8,9.2 L10.9,10.4 L10.9,12.8 L8.8,14 L6.7,12.8 L6.7,10.4 Z
+            M15.2,9.1 L17.4,10.7 L16.6,13.4 L13.8,13.4 L13,10.7 Z" />
+</vector>

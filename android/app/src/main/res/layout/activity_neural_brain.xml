@@ -457,6 +457,16 @@
                             android:text="التحقق والنسخ الاحتياطي لـ pezo_brain.db"
                             android:textSize="13sp"
                             app:cornerRadius="10dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenAppearanceStudio"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="8dp"
+                            android:text="🎨 استوديو المظهر والألوان"
+                            android:textSize="13sp"
+                            app:cornerRadius="10dp" />
                     </LinearLayout>
                 </LinearLayout>
 

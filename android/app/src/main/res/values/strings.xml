@@ -1,21 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">بيزو</string>
-    <string name="chat_hint">اسأل بيزو أو اطلب أي مهمة…</string>
+    <string name="chat_hint">اسأل بيزو أو وجّهه…</string>
     <string name="mcp_store_title">متجر الأدوات (MCP)</string>
     <string name="api_keys_title">مفاتيح API والمزودين</string>
     <string name="neural_brain_title">العقل العصبي والذاكرة</string>
     <string name="terminal_title">الطرفية وأدوات CLI</string>
     <string name="cli_manager_entry">أدوات CLI (OpenCode / agy)</string>
     <string name="browser_title">متصفح بيزو المشترك</string>
+    <string name="appearance_title">استوديو المظهر والألوان</string>
+    <string name="appearance_entry">المظهر</string>
+    <string name="appearance_reset">استعادة الافتراضي</string>
+    <string name="appearance_save_apply">حفظ وتطبيق</string>
     <string name="update_catalog">تحديث القائمة</string>
     <string name="save_and_sync_keys">حفظ والتحقق من الكل</string>
     <string name="sync_brain_now">نسخ احتياطي للذاكرة</string>
     <string name="test_connection">اختبار</string>
     <string name="approve">موافقة</string>
     <string name="reject">رفض</string>
-    <string name="notif_channel_name">مساعد بيزو الذاتي</string>
-    <string name="notif_channel_desc">يبقي نواة بيزو تعمل في الخلفية مع مزامنة الذاكرة</string>
+    <string name="notif_channel_name">نواة بيزو المحلية</string>
+    <string name="notif_channel_desc">يعمل فقط عند فتح بيزو يدوياً مع تحكم في قفل منع السكون وزر خروج نظيف</string>
     <string name="media_channel_name">قراءة الردود الصوتية</string>
     <string name="media_channel_desc">يتيح الاستمرار في سماع الردود في الخلفية والتحكم بالمشغل</string>
     <string name="lang_label">لغة التطبيق</string>
@@ -49,4 +53,21 @@
     <string name="cli_status_installed">مثبّت</string>
     <string name="cli_status_missing">غير مثبّت</string>
     <string name="cli_status_running">يعمل الآن</string>
+    <string name="msg_copy">نسخ</string>
+    <string name="msg_edit_resend">تعديل وإعادة إرسال</string>
+    <string name="msg_regenerate">إعادة توليد</string>
+    <string name="msg_play_audio">تشغيل الصوت</string>
+    <string name="msg_stop_audio">إيقاف الصوت</string>
+    <string name="artifacts_title">مخرجات الجلسة التراكمية</string>
+    <string name="artifacts_tab_docs">📄 ملفات وتقارير</string>
+    <string name="artifacts_tab_images">🖼️ صور ورسومات SVG</string>
+    <string name="artifacts_tab_links">🔗 روابط ومصادر</string>
+    <string name="artifacts_tab_diffs">💻 تعديلات الكود</string>
+    <string name="doc_open_btn">عرض المستند ←</string>
+    <string name="diff_open_btn">عرض التغييرات</string>
+    <string name="diff_rollback">تراجع</string>
+    <string name="wakelock_acquire">تفعيل قفل منع السكون</string>
+    <string name="wakelock_release">تحرير قفل منع السكون</string>
+    <string name="action_exit">خروج</string>
+    <string name="scroll_to_bottom">النزول لأحدث رسالة</string>
 </resources>

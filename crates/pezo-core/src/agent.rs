@@ -16,12 +16,12 @@ use crate::llm::{
 };
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::{ApprovalDecision, ApprovalPolicy, SafetyGate};
-use crate::self_dev::SelfDevManager;
+use crate::self_dev::{SelfDevManager, SelfFileDiff};
 use crate::ssh::SshManager;
 use crate::state::{PortableState, StateStore};
 use crate::telegram::TelegramBot;
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
-use crate::web::{WebFetchRequest, WebFetcher, WebSearchRequest};
+use crate::web::{WebFetchRequest, WebFetcher, WebSearchItem, WebSearchRequest};
 
 const MAX_CHAT_TOOL_STEPS: usize = 8;
 
@@ -82,6 +82,10 @@ pub struct ChatReply {
     pub executable_plan: Option<String>,
     #[serde(default)]
     pub pending_stm_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_diffs: Vec<SelfFileDiff>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_sources: Vec<WebSearchItem>,
 }
 
 /// One stage in Pezo's 10-step continuous autonomous loop (mirroring the project architecture blueprint).
@@ -297,6 +301,9 @@ impl AgentEngine {
         let mut generated_image_mime: Option<String> = None;
         let mut ui_config_updated = false;
         let mut consolidation_report: Option<ConsolidationReport> = None;
+        let mut web_sources: Vec<WebSearchItem> = Vec::new();
+        let mut synthetic_diffs: Vec<SelfFileDiff> = Vec::new();
+        let mut edited_files = false;
 
         // Manual STM→LTM consolidation trigger ("فلتر تفكيرك" / "consolidate memory")
         if wants_manual_consolidation(user_text) {
@@ -533,9 +540,9 @@ impl AgentEngine {
 Emit valid JSON inside `<pezo_tool>{...}</pezo_tool>` tags.\n\
 LAYER 1 — INSTANT LIVE IN-APP CONTROL (Use FIRST for UI, models, navigation, rules/skills — ZERO rebuild needed):\n\
 - {\"tool\":\"manage_models\",\"action\":\"list|hide|unhide|pin|unpin|reorder|disable_provider|enable_provider|add_custom_provider|remove_custom_provider|reset\",\"model_ids\":[\"...\"],\"provider\":\"...\"}\n\
-- {\"tool\":\"update_ui_config\",\"theme_preset\":\"obsidian|midnight|emerald|amber|crimson\",\"accent_color\":\"#2DD4BF\",\"font_scale\":1.1,\"density\":\"compact|comfortable\",\"show_mode_bar\":true,\"reset\":false}\n\
+- {\"tool\":\"update_ui_config\",\"theme_preset\":\"paper|ivory|sky|obsidian|emerald|auto\",\"accent_color\":\"#4F46E5\",\"bubble_style\":\"rounded|flat|bordered\",\"font_scale\":1.0,\"density\":\"comfortable|compact\",\"show_mascot\":true,\"follow_system_theme\":false,\"show_mode_bar\":true,\"reset\":false}\n\
 - {\"tool\":\"app_guide\",\"query\":\"optional topic\"}\n\
-- {\"tool\":\"navigate_app\",\"target\":\"api_keys|neural_brain|self_dev|terminal|browser|mcp_store|models\",\"tab\":\"optional\",\"message\":\"...\"}\n\
+- {\"tool\":\"navigate_app\",\"target\":\"api_keys|neural_brain|self_dev|terminal|cli_manager|browser|mcp_store|models|appearance\",\"tab\":\"optional\",\"message\":\"...\"}\n\
 - {\"tool\":\"self_evolve_runtime\",\"action\":\"set_custom_instructions|append_custom_instructions|upsert_skill|add_learning_rule|set_autonomy|get_status\",\"name\":\"...\",\"value\":\"...\",\"description\":\"...\",\"enabled\":true}\n\
 LAYER 2 — DEEP SOURCE SELF-DEVELOPMENT (Use for Rust/Kotlin code changes requiring GitHub PR + APK rebuild):\n\
 - {\"tool\":\"self_inspect\",\"query\":\"optional\"}\n\
@@ -652,6 +659,33 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                     } else {
                         match self.dispatch_tool(&call).await {
                             Ok(out) => {
+                                if let ToolCall::WebSearch { .. } = &call {
+                                    if let Some(arr) = out.data.get("results").and_then(|v| v.as_array()) {
+                                        for item in arr {
+                                            if let Ok(parsed) = serde_json::from_value::<WebSearchItem>(item.clone()) {
+                                                if !web_sources.iter().any(|existing| existing.url == parsed.url) {
+                                                    web_sources.push(parsed);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if matches!(&call, ToolCall::PatchFile { .. } | ToolCall::WriteFile { .. }) {
+                                    edited_files = true;
+                                    if let Some(path) = out.data.get("path").and_then(|v| v.as_str()) {
+                                        synthetic_diffs.push(SelfFileDiff {
+                                            path: path.to_string(),
+                                            status: if matches!(&call, ToolCall::WriteFile { .. }) {
+                                                "created".into()
+                                            } else {
+                                                "modified".into()
+                                            },
+                                            added_lines: 0,
+                                            removed_lines: 0,
+                                            diff: format!("// {}\n{}", out.summary, out.data),
+                                        });
+                                    }
+                                }
                                 let data_str = serde_json::to_string(&out.data).unwrap_or_default();
                                 let clipped = truncate_chars(&data_str, 12000);
                                 format!("[Tool Result: {}]\nSummary: {}\nData: {clipped}", out.tool, out.summary)
@@ -718,6 +752,16 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             .map(|c| c.drain_pending_actions())
             .unwrap_or_default();
 
+        let code_diffs = if edited_files {
+            self.self_dev
+                .as_ref()
+                .and_then(|sd| sd.diff_modified_files().ok())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(synthetic_diffs)
+        } else {
+            Vec::new()
+        };
+
         let (suggested_mode, executable_plan) = detect_smart_handoff(mode, user_text, &final_reply);
         let pending_stm_count = self.brain.pending_stm_count().unwrap_or(0);
 
@@ -740,6 +784,8 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             suggested_mode,
             executable_plan,
             pending_stm_count,
+            code_diffs,
+            web_sources,
         })
     }
 

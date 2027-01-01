@@ -36,6 +36,7 @@ class SecureKeyStore(private val context: Context) {
         const val KEY_KEYS_REVISION = "PEZO_KEYS_REVISION"
         const val KEY_APP_LANGUAGE = "PEZO_APP_LANGUAGE"
         const val KEY_CUSTOM_PROVIDERS = "PEZO_CUSTOM_PROVIDERS_JSON"
+        const val KEY_UI_CONFIG_JSON = "PEZO_UI_CONFIG_JSON"
 
         const val DEFAULT_BASE_URL = "http://127.0.0.1:7420"
         const val DEFAULT_VOICE = "ar-EG-SalmaNeural"
@@ -319,6 +320,13 @@ class SecureKeyStore(private val context: Context) {
 
     fun saveCustomProvidersJson(json: String) {
         writeSecureString(KEY_CUSTOM_PROVIDERS, json.trim().ifEmpty { "[]" })
+    }
+
+    fun getCachedUiConfigJson(): String? =
+        readSecureString(KEY_UI_CONFIG_JSON)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveCachedUiConfigJson(json: String) {
+        writeSecureString(KEY_UI_CONFIG_JSON, json.trim())
     }
 
     fun isConfigured(name: String): Boolean = !getRawKey(name).isNullOrBlank()
