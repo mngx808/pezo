@@ -920,10 +920,7 @@ mod tests {
     #[tokio::test]
     async fn toggle_on_spawns_isolated_stdio_sandbox_and_toggle_off_kills_it_and_strips_tools() {
         let dir = tempdir().unwrap();
-        let script_path = dir.path().join("mock_mcp.py");
-        std::fs::write(
-            &script_path,
-            r#"import json, os, sys
+        let script_code = r#"import json, os, sys
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -941,9 +938,7 @@ for line in sys.stdin:
         continue
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
-"#,
-        )
-        .unwrap();
+"#;
 
         // Set a fake parent secret to verify strict env_clear() isolation.
         std::env::set_var("PEZO_PARENT_SECRET_TEST", "top-secret-must-not-leak");
@@ -964,7 +959,7 @@ for line in sys.stdin:
                 description: "Local Python JSON-RPC MCP test fixture".into(),
                 transport: McpTransport::Stdio,
                 command: Some("python3".into()),
-                args: vec![script_path.display().to_string()],
+                args: vec!["-u".into(), "-c".into(), script_code.into()],
                 remote_url: None,
                 required_env: vec![],
                 category: "custom".into(),
