@@ -11,12 +11,17 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
+import com.pezo.agent.api.CustomProviderItem
 import com.pezo.agent.databinding.ActivityApiKeysBinding
 import com.pezo.agent.databinding.ItemProviderKeyCardBinding
 import com.pezo.agent.security.ProviderKeySpec
@@ -24,16 +29,16 @@ import com.pezo.agent.security.SecureKeyStore
 import com.pezo.agent.security.SmartKeyDetector
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.sync.BrainSyncManager
+import com.pezo.agent.voice.PezoVoiceCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
 
 /**
- * Smart Encrypted API Keys & Providers Vault.
- * Features:
- * - Resilient AES-256-GCM storage with masked previews (never wipes visible confirmation after save)
- * - Smart Auto-Detect Paste (recognizes OpenRouter, Anthropic, OpenAI, Gemini, NVIDIA, Groq, xAI, GitHub, Telegram)
- * - Direct official "Get Key ↗" links per provider
- * - Inline Paste, Show/Hide Eye, Delete, and live zero-token Test Connection per provider
+ * Smart Encrypted API Keys, Custom OpenAI-Compatible Providers, Voice & Language Settings.
  */
 class ApiKeysSettingsActivity : AppCompatActivity() {
 
@@ -41,6 +46,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
     internal val cardHolders = LinkedHashMap<String, ProviderCardHolder>()
     private val app get() = application as PezoApp
     private var coreStatusMap: Map<String, Boolean> = emptyMap()
+    private var editingCustomProviderId: String? = null
 
     internal class ProviderCardHolder(
         val spec: ProviderKeySpec,
@@ -61,7 +67,10 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         binding.tvEncryptionInfo.text = app.keyStore.encryptionModeLabel()
         setupSmartDetectBar()
         buildProviderCards()
+        setupCustomProvidersStudio()
+        setupLanguageAndVoiceControls()
         loadAdvancedFields()
+        renderSavedCustomProviders()
         refreshAllCardStates()
         fetchCoreKeyStatus()
 
@@ -74,7 +83,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             val typed = binding.etSmartKeyInput.text?.toString()?.trim().orEmpty()
             val candidate = if (typed.isNotEmpty()) typed else readClipboardText().orEmpty()
             if (candidate.isBlank()) {
-                showSmartFeedback(false, "Clipboard is empty — copy any API key first or paste it above.")
+                showSmartFeedback(false, "الحافظة فارغة — انسخ أي مفتاح API أولاً أو الصقه في الحقل أعلاه.")
                 return@setOnClickListener
             }
             handleSmartDetect(candidate)
@@ -86,7 +95,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         if (detected == null) {
             showSmartFeedback(
                 false,
-                "Could not auto-detect provider prefix. Paste directly inside the provider's card below.",
+                "تعذّر التعرف التلقائي على بادئة المفتاح. الصقه مباشرة في بطاقة المزود أدناه أو في قسم المزود المخصص.",
             )
             return
         }
@@ -101,7 +110,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         val masked = app.keyStore.getMaskedKey(envKey).orEmpty()
         showSmartFeedback(
             true,
-            "✓ Auto-detected ${detected.spec.displayName} ($masked) — Encrypted in Vault!",
+            "✓ تم اكتشاف ${detected.spec.displayName} ($masked) وتشفيره في الخزنة!",
         )
 
         cardHolders[envKey]?.let { holder ->
@@ -161,7 +170,6 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             card.etKeyInput.hint = spec.placeholder
             card.btnTestProvider.visibility = if (spec.supportsTest) View.VISIBLE else View.GONE
 
-            // Clear masked preview automatically when user starts typing a brand-new key
             card.etKeyInput.setOnFocusChangeListener { _, hasFocus ->
                 if (hasFocus && holder.showingMask) {
                     holder.showingMask = false
@@ -182,13 +190,12 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             card.btnPasteKey.setOnClickListener {
                 val clip = readClipboardText()
                 if (clip.isNullOrBlank()) {
-                    Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "الحافظة فارغة", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 val cleaned = SmartKeyDetector.cleanPastedKey(clip)
                 val detected = SmartKeyDetector.detect(cleaned)
                 if (detected != null && detected.spec.envKey != spec.envKey) {
-                    // Smart routing: user pasted a key belonging to another famous provider!
                     handleSmartDetect(cleaned)
                     return@setOnClickListener
                 }
@@ -240,14 +247,18 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                     runCatching { syncKeysWithCoreRetry(mapOf(spec.envKey to "")) }
                         .onSuccess { coreStatusMap = it; refreshAllCardStates() }
                 }
-                Toast.makeText(this, "Removed ${spec.displayName} key", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "تم حذف مفتاح ${spec.displayName}", Toast.LENGTH_SHORT).show()
             }
 
             card.btnGetKeyLink.setOnClickListener {
                 runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(spec.getKeyUrl)))
+                    startActivity(
+                        Intent(this, BrowserActivity::class.java)
+                            .putExtra(BrowserActivity.EXTRA_INITIAL_URL, spec.getKeyUrl),
+                    )
                 }.onFailure {
-                    Toast.makeText(this, spec.getKeyUrl, Toast.LENGTH_LONG).show()
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(spec.getKeyUrl))) }
+                        .onFailure { Toast.makeText(this, spec.getKeyUrl, Toast.LENGTH_LONG).show() }
                 }
             }
 
@@ -271,6 +282,320 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupCustomProvidersStudio() {
+        binding.chipPresetOpenRouter.setOnClickListener {
+            fillCustomPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini,anthropic/claude-3.5-sonnet")
+        }
+        binding.chipPresetOpenCodeZen.setOnClickListener {
+            fillCustomPreset("OpenCode Zen", "https://opencode.ai/zen/v1", "claude-sonnet-4,gpt-5-mini")
+        }
+        binding.chipPresetDeepSeek.setOnClickListener {
+            fillCustomPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat,deepseek-reasoner")
+        }
+        binding.chipPresetTogether.setOnClickListener {
+            fillCustomPreset("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo")
+        }
+
+        binding.btnTestCustomProvider.setOnClickListener {
+            val baseUrl = binding.etCustomBaseUrl.text?.toString()?.trim().orEmpty()
+            val rawKey = binding.etCustomApiKey.text?.toString()?.trim().orEmpty()
+            val models = parseModelIds(binding.etCustomModelIds.text?.toString().orEmpty())
+            val effectiveKey = resolveEffectiveCustomKey(rawKey)
+            if (baseUrl.isBlank()) {
+                showCustomFeedback(false, "أدخل رابط Base URL أولاً.")
+                return@setOnClickListener
+            }
+            binding.btnTestCustomProvider.isEnabled = false
+            showCustomFeedback(true, "جارٍ اختبار الاتصال بـ $baseUrl…")
+            lifecycleScope.launch {
+                runCatching { app.api.testCustomProvider(baseUrl, effectiveKey, models.firstOrNull()) }
+                    .onSuccess { res ->
+                        if (res.ok) {
+                            if (models.isEmpty() && res.discoveredModels.isNotEmpty()) {
+                                binding.etCustomModelIds.setText(res.discoveredModels.take(6).joinToString(", "))
+                            }
+                            showCustomFeedback(true, "✓ ${res.message} (${res.latencyMs}ms)")
+                        } else {
+                            showCustomFeedback(false, "✗ ${res.message}")
+                        }
+                    }
+                    .onFailure { err ->
+                        showCustomFeedback(false, "✗ تعذّر الاختبار: ${err.message}")
+                    }
+                binding.btnTestCustomProvider.isEnabled = true
+            }
+        }
+
+        binding.btnSaveCustomProvider.setOnClickListener {
+            val label = binding.etCustomProviderName.text?.toString()?.trim().orEmpty()
+            val baseUrl = binding.etCustomBaseUrl.text?.toString()?.trim().orEmpty()
+            val rawKey = binding.etCustomApiKey.text?.toString()?.trim().orEmpty()
+            val models = parseModelIds(binding.etCustomModelIds.text?.toString().orEmpty())
+            if (label.isBlank() || baseUrl.isBlank()) {
+                showCustomFeedback(false, "أدخل الاسم ورابط Base URL على الأقل.")
+                return@setOnClickListener
+            }
+            val effectiveKey = resolveEffectiveCustomKey(rawKey)
+            val id = editingCustomProviderId ?: slugifyProviderId(label)
+            val item = CustomProviderItem(
+                id = id,
+                label = label,
+                baseUrl = baseUrl,
+                apiKey = effectiveKey,
+                modelIds = models,
+                enabled = true,
+            )
+            saveCustomProviderLocal(item)
+            app.keyStore.saveApiKey("CUSTOM_BASE_URL", baseUrl)
+            if (effectiveKey.isNotBlank()) app.keyStore.saveApiKey("CUSTOM_API_KEY", effectiveKey)
+            app.keyStore.bumpKeysRevision()
+            editingCustomProviderId = null
+            binding.etCustomProviderName.text?.clear()
+            binding.etCustomBaseUrl.text?.clear()
+            binding.etCustomApiKey.text?.clear()
+            binding.etCustomModelIds.text?.clear()
+            renderSavedCustomProviders()
+            showCustomFeedback(true, "✓ تم حفظ المزود \"$label\" وتشفيره.")
+            lifecycleScope.launch {
+                runCatching { app.api.saveCustomProvider(item) }
+                    .onSuccess {
+                        showCustomFeedback(true, "✓ تم حفظ \"$label\" ومزامنته مع النواة.")
+                    }
+                    .onFailure { err ->
+                        showCustomFeedback(false, "تم الحفظ محلياً؛ المزامنة معلّقة: ${err.message}")
+                    }
+            }
+        }
+    }
+
+    private fun fillCustomPreset(name: String, baseUrl: String, models: String) {
+        editingCustomProviderId = null
+        binding.etCustomProviderName.setText(name)
+        binding.etCustomBaseUrl.setText(baseUrl)
+        binding.etCustomModelIds.setText(models)
+        showCustomFeedback(true, "تم تعبئة إعدادات $name — أضف API Key ثم اختبر أو احفظ.")
+    }
+
+    private fun resolveEffectiveCustomKey(typed: String): String {
+        if (typed.isNotBlank() && !typed.contains("••••")) return typed
+        val editId = editingCustomProviderId ?: return ""
+        return loadCustomProvidersLocal().firstOrNull { it.id == editId }?.apiKey.orEmpty()
+    }
+
+    private fun parseModelIds(raw: String): List<String> =
+        raw.split(',', '\n', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun slugifyProviderId(label: String): String {
+        val clean = label.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        return if (clean.isNotBlank()) "custom_$clean" else "custom_${UUID.randomUUID().toString().take(8)}"
+    }
+
+    private fun showCustomFeedback(ok: Boolean, msg: String) {
+        binding.tvCustomProviderTestResult.visibility = View.VISIBLE
+        binding.tvCustomProviderTestResult.setTextColor(if (ok) 0xFF34D399.toInt() else 0xFFF87171.toInt())
+        binding.tvCustomProviderTestResult.text = msg
+    }
+
+    private fun loadCustomProvidersLocal(): List<CustomProviderItem> {
+        return runCatching {
+            val arr = JSONArray(app.keyStore.getCustomProvidersJson())
+            val out = ArrayList<CustomProviderItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val models = ArrayList<String>()
+                o.optJSONArray("model_ids")?.let { ma ->
+                    for (j in 0 until ma.length()) models.add(ma.optString(j))
+                }
+                val key = o.optString("api_key", "")
+                out.add(
+                    CustomProviderItem(
+                        id = o.optString("id", ""),
+                        label = o.optString("label", ""),
+                        baseUrl = o.optString("base_url", ""),
+                        apiKey = key,
+                        hasApiKey = key.isNotBlank(),
+                        modelIds = models,
+                        enabled = o.optBoolean("enabled", true),
+                    ),
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomProviderLocal(item: CustomProviderItem) {
+        val list = loadCustomProvidersLocal().toMutableList()
+        val idx = list.indexOfFirst { it.id == item.id }
+        if (idx >= 0) list[idx] = item else list.add(item)
+        persistCustomProvidersLocal(list)
+    }
+
+    private fun deleteCustomProviderLocal(id: String) {
+        val list = loadCustomProvidersLocal().filterNot { it.id == id }
+        persistCustomProvidersLocal(list)
+    }
+
+    private fun persistCustomProvidersLocal(list: List<CustomProviderItem>) {
+        val arr = JSONArray()
+        for (p in list) {
+            val models = JSONArray()
+            p.modelIds.forEach { models.put(it) }
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("label", p.label)
+                    .put("base_url", p.baseUrl)
+                    .put("api_key", p.apiKey)
+                    .put("model_ids", models)
+                    .put("enabled", p.enabled),
+            )
+        }
+        app.keyStore.saveCustomProvidersJson(arr.toString())
+    }
+
+    private fun renderSavedCustomProviders() {
+        val container = binding.llSavedCustomProviders
+        container.removeAllViews()
+        val providers = loadCustomProvidersLocal()
+        if (providers.isEmpty()) return
+
+        val dp = resources.displayMetrics.density
+        for (p in providers) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_key_input)
+                val pad = (10 * dp).toInt()
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (8 * dp).toInt() }
+            }
+            val title = TextView(this).apply {
+                text = "${p.label} • ${if (p.hasApiKey) "مفتاح محفوظ" else "بدون مفتاح"}"
+                setTextColor(0xFFF8FAFC.toInt())
+                textSize = 12.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val sub = TextView(this).apply {
+                text = "${p.baseUrl}\n${if (p.modelIds.isEmpty()) "بدون موديلات محددة" else p.modelIds.joinToString(", ")}"
+                setTextColor(0xFF94A3B8.toInt())
+                textSize = 11f
+                textDirection = View.TEXT_DIRECTION_LTR
+            }
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (6 * dp).toInt() }
+            }
+            val btnEdit = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "تعديل"
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply { marginEnd = (6 * dp).toInt() }
+                setPadding(0, 0, 0, 0)
+                setOnClickListener {
+                    editingCustomProviderId = p.id
+                    binding.etCustomProviderName.setText(p.label)
+                    binding.etCustomBaseUrl.setText(p.baseUrl)
+                    binding.etCustomApiKey.setText(if (p.hasApiKey) "••••••••" else "")
+                    binding.etCustomModelIds.setText(p.modelIds.joinToString(", "))
+                }
+            }
+            val btnTest = MaterialButton(this).apply {
+                text = "اختبار"
+                textSize = 11f
+                setTextColor(0xFF2DD4BF.toInt())
+                backgroundTintList = ColorStateList.valueOf(0xFF1A2E35.toInt())
+                cornerRadius = (10 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply { marginEnd = (6 * dp).toInt() }
+                insetTop = 0
+                insetBottom = 0
+                setPadding(0, 0, 0, 0)
+                setOnClickListener {
+                    showCustomFeedback(true, "جارٍ اختبار ${p.label}…")
+                    lifecycleScope.launch {
+                        runCatching { app.api.testCustomProvider(p.baseUrl, p.apiKey, p.modelIds.firstOrNull()) }
+                            .onSuccess { res ->
+                                showCustomFeedback(res.ok, if (res.ok) "✓ ${p.label}: ${res.message} (${res.latencyMs}ms)" else "✗ ${p.label}: ${res.message}")
+                            }
+                            .onFailure { err -> showCustomFeedback(false, "✗ ${err.message}") }
+                    }
+                }
+            }
+            val btnDelete = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "حذف"
+                textSize = 11f
+                setTextColor(0xFFF87171.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f)
+                setPadding(0, 0, 0, 0)
+                setOnClickListener {
+                    deleteCustomProviderLocal(p.id)
+                    renderSavedCustomProviders()
+                    lifecycleScope.launch { runCatching { app.api.deleteCustomProvider(p.id) } }
+                    Toast.makeText(this@ApiKeysSettingsActivity, "تم حذف ${p.label}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            actions.addView(btnEdit)
+            actions.addView(btnTest)
+            actions.addView(btnDelete)
+            row.addView(title)
+            row.addView(sub)
+            row.addView(actions)
+            container.addView(row)
+        }
+    }
+
+    private fun setupLanguageAndVoiceControls() {
+        updateLanguageButtonsUi()
+        binding.btnLangAr.setOnClickListener { switchAppLanguage(LocaleHelper.LANG_AR) }
+        binding.btnLangEn.setOnClickListener { switchAppLanguage(LocaleHelper.LANG_EN) }
+        binding.btnSelectVoice.setOnClickListener { showVoicePickerDialog() }
+    }
+
+    private fun updateLanguageButtonsUi() {
+        val isAr = LocaleHelper.isArabic(this)
+        binding.btnLangAr.alpha = if (isAr) 1f else 0.6f
+        binding.btnLangEn.alpha = if (!isAr) 1f else 0.6f
+    }
+
+    private fun switchAppLanguage(lang: String) {
+        LocaleHelper.applyAndPersist(this, lang)
+        updateLanguageButtonsUi()
+        lifecycleScope.launch {
+            runCatching { app.api.updateUiConfig(language = lang) }
+        }
+        recreate()
+    }
+
+    private fun showVoicePickerDialog() {
+        val isAr = LocaleHelper.isArabic(this)
+        val voices = PezoVoiceCatalog.VOICES
+        val labels = voices.map { if (isAr) it.labelAr else it.labelEn }.toTypedArray()
+        val current = app.keyStore.getDefaultVoice()
+        val checkedIdx = voices.indexOfFirst { it.id.equals(current, ignoreCase = true) }.coerceAtLeast(0)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.voice_picker_title))
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = voices[which]
+                app.keyStore.setDefaultVoice(chosen.id)
+                binding.etDefaultVoice.setText(chosen.id)
+                binding.btnSelectVoice.text = "الصوت: ${if (isAr) chosen.labelAr else chosen.labelEn}"
+                lifecycleScope.launch {
+                    runCatching { app.api.updateUiConfig(defaultVoice = chosen.id) }
+                }
+                Toast.makeText(this, "تم حفظ الصوت: ${if (isAr) chosen.labelAr else chosen.labelEn}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
     private fun saveSingleKey(holder: ProviderCardHolder, cleanedKey: String) {
         app.keyStore.saveApiKey(holder.spec.envKey, cleanedKey)
         app.keyStore.bumpKeysRevision()
@@ -278,7 +603,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         holder.revealed = false
         applyCardVisualState(holder)
         updateHeaderVaultBadge()
-        Toast.makeText(this, "✓ ${holder.spec.displayName} encrypted & saved", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "✓ تم تشفير وحفظ ${holder.spec.displayName}", Toast.LENGTH_SHORT).show()
         syncAllToCoreAndOptionallyTest(holder.spec)
     }
 
@@ -293,7 +618,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             }
             if (attempt < 3) delay(500L)
         }
-        throw lastError ?: IllegalStateException("Core sync failed")
+        throw lastError ?: IllegalStateException("فشلت المزامنة مع النواة المحلية")
     }
 
     private fun syncAllToCoreAndOptionallyTest(testSpec: ProviderKeySpec? = null) {
@@ -316,7 +641,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         card.btnTestProvider.isEnabled = false
         card.tvTestResult.visibility = View.VISIBLE
         card.tvTestResult.setTextColor(0xFF94A3B8.toInt())
-        card.tvTestResult.text = "Testing ${holder.spec.displayName}…"
+        card.tvTestResult.text = "جارٍ اختبار ${holder.spec.displayName}…"
 
         lifecycleScope.launch {
             runCatching { app.api.testKeyConnection(holder.spec.providerId, apiKey) }
@@ -329,7 +654,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                     } else {
                         card.tvTestResult.setTextColor(0xFFF87171.toInt())
                         card.tvTestResult.text = "✗ ${res.message}"
-                        card.btnTestProvider.text = "Retry"
+                        card.btnTestProvider.text = "إعادة"
                     }
                     applyCardVisualState(holder)
                 }
@@ -337,7 +662,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                     holder.verifiedOk = false
                     card.tvTestResult.setTextColor(0xFFF87171.toInt())
                     card.tvTestResult.text = "✗ ${err.message}"
-                    card.btnTestProvider.text = "Retry"
+                    card.btnTestProvider.text = "إعادة"
                 }
             card.btnTestProvider.isEnabled = true
         }
@@ -352,17 +677,17 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
         when {
             holder.verifiedOk || (localSaved && coreOk) -> {
-                card.tvStatusPill.text = "● Connected"
+                card.tvStatusPill.text = "● متصل"
                 card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_connected)
                 card.tvStatusPill.setTextColor(0xFF34D399.toInt())
             }
             localSaved -> {
-                card.tvStatusPill.text = "✓ Encrypted"
+                card.tvStatusPill.text = "✓ مشفّر"
                 card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_connected)
                 card.tvStatusPill.setTextColor(0xFF38BDF8.toInt())
             }
             else -> {
-                card.tvStatusPill.text = "Not Set"
+                card.tvStatusPill.text = "غير مفعّل"
                 card.tvStatusPill.setBackgroundResource(R.drawable.bg_status_muted)
                 card.tvStatusPill.setTextColor(0xFF94A3B8.toInt())
             }
@@ -395,7 +720,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun updateHeaderVaultBadge() {
         val count = app.keyStore.configuredProviderCount()
-        binding.tvVaultBadge.text = "$count Saved • AES-256"
+        binding.tvVaultBadge.text = "$count محفوظ • AES-256"
     }
 
     private fun loadAdvancedFields() {
@@ -403,7 +728,9 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         binding.etCustomApiKey.setText(app.keyStore.getMaskedKey("CUSTOM_API_KEY").orEmpty())
         binding.etTelegramChatId.setText(app.keyStore.getRawKey("TELEGRAM_CHAT_ID").orEmpty())
         binding.etBaseUrl.setText(app.keyStore.getBaseUrl())
-        binding.etDefaultVoice.setText(app.keyStore.getDefaultVoice())
+        val voice = app.keyStore.getDefaultVoice()
+        binding.etDefaultVoice.setText(voice)
+        binding.btnSelectVoice.text = "الصوت: ${PezoVoiceCatalog.labelFor(voice, LocaleHelper.isArabic(this))}"
     }
 
     private fun fetchCoreKeyStatus() {
@@ -418,7 +745,6 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun saveAndVerifyAll() {
         var changedAny = false
-        // Save any unsaved text currently typed in provider cards
         for (holder in cardHolders.values) {
             if (!holder.showingMask) {
                 val typed = SmartKeyDetector.cleanPastedKey(holder.card.etKeyInput.text?.toString().orEmpty())
@@ -431,7 +757,6 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
             }
         }
 
-        // Save custom endpoint & core settings
         val customUrl = binding.etCustomBaseUrl.text?.toString()?.trim().orEmpty()
         if (customUrl.isNotEmpty()) {
             app.keyStore.saveApiKey("CUSTOM_BASE_URL", customUrl)
@@ -452,15 +777,19 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         }
 
         app.keyStore.setBaseUrl(binding.etBaseUrl.text?.toString().orEmpty())
-        app.keyStore.setDefaultVoice(binding.etDefaultVoice.text?.toString().orEmpty())
+        val voice = binding.etDefaultVoice.text?.toString()?.trim().orEmpty()
+        app.keyStore.setDefaultVoice(voice)
 
         refreshAllCardStates()
 
         val toSync = app.keyStore.exportNonEmptyKeysForLocalSync()
         binding.btnSaveKeys.isEnabled = false
         lifecycleScope.launch {
+            if (voice.isNotEmpty()) {
+                runCatching { app.api.updateUiConfig(defaultVoice = voice) }
+            }
             if (toSync.isEmpty()) {
-                Toast.makeText(this@ApiKeysSettingsActivity, "Settings saved securely", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@ApiKeysSettingsActivity, "تم حفظ الإعدادات بأمان", Toast.LENGTH_SHORT).show()
             } else {
                 runCatching { syncKeysWithCoreRetry(toSync) }
                     .onSuccess { coreStatus ->
@@ -468,14 +797,14 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                         refreshAllCardStates()
                         Toast.makeText(
                             this@ApiKeysSettingsActivity,
-                            "✓ ${app.keyStore.configuredProviderCount()} keys encrypted & synced to local core!",
+                            "✓ تم تشفير ومزامنة ${app.keyStore.configuredProviderCount()} مفاتيح مع النواة!",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
                     .onFailure { err ->
                         Toast.makeText(
                             this@ApiKeysSettingsActivity,
-                            "Encrypted locally in Vault; core sync pending: ${err.message}",
+                            "تم التشفير محلياً؛ المزامنة معلّقة: ${err.message}",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -487,17 +816,17 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
     private fun triggerBrainSync() {
         binding.btnSyncBrain.isEnabled = false
         binding.tvSyncOutput.visibility = View.VISIBLE
-        binding.tvSyncOutput.text = "Syncing pezo_brain.db + state.json…"
+        binding.tvSyncOutput.text = "جارٍ مزامنة pezo_brain.db و state.json…"
         lifecycleScope.launch {
             runCatching { BrainSyncManager(this@ApiKeysSettingsActivity, app.api).snapshotFromCore() }
                 .onSuccess { report ->
                     binding.tvSyncOutput.setTextColor(0xFF34D399.toInt())
                     binding.tvSyncOutput.text =
-                        "✓ Synced ${report.brainBytes} bytes • sha256=${report.sha256Prefix}…"
+                        "✓ تمت المزامنة: ${report.brainBytes} بايت • sha256=${report.sha256Prefix}…"
                 }
                 .onFailure { err ->
                     binding.tvSyncOutput.setTextColor(0xFFF87171.toInt())
-                    binding.tvSyncOutput.text = "Sync failed: ${err.message}"
+                    binding.tvSyncOutput.text = "فشلت المزامنة: ${err.message}"
                 }
             binding.btnSyncBrain.isEnabled = true
         }

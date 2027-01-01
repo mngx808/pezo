@@ -64,13 +64,15 @@ pub struct PezoRuntime {
 pub fn build_runtime(config: &PezoConfig) -> Result<PezoRuntime> {
     let brain = Brain::open(&config.db_path)?;
     let state_store = StateStore::new(&config.state_path);
-    let llm = Arc::new(MultiLlmRouter::from_config(config)?);
+    let app_control = Arc::new(AppControlManager::new(&config.workspace_dir));
+    let llm = Arc::new(
+        MultiLlmRouter::from_config(config)?.with_app_control(app_control.clone()),
+    );
     let self_dev = Arc::new(SelfDevManager::new(
         config.workspace_dir.clone(),
         config.self_source_dir.clone(),
         config.github_repo.clone(),
     ));
-    let app_control = Arc::new(AppControlManager::new(&config.workspace_dir));
     let ssh = Arc::new(SshManager::new(&config.workspace_dir));
     let cli_bridge = Arc::new(CliProviderBridge::new(&config.workspace_dir));
     let browser = Arc::new(BrowserBridge::new());
@@ -81,7 +83,10 @@ pub fn build_runtime(config: &PezoConfig) -> Result<PezoRuntime> {
     safety.allow_shell_dev_commands = self_dev.allow_shell_dev_commands();
 
     let catalog = McpCatalog::open(&config.db_path, config.mcp.registry_url.clone())?;
-    let mcp = Arc::new(McpSandboxManager::new(catalog, &config.mcp));
+    let mcp = Arc::new(
+        McpSandboxManager::new(catalog, &config.mcp)
+            .with_workspace_root(config.workspace_dir.clone()),
+    );
     let voice = Arc::new(VoiceEngine::from_config(config)?);
     let web = Arc::new(WebFetcher::from_config(&config.web)?);
     let telegram = Arc::new(TelegramBot::from_config(&config.telegram)?);

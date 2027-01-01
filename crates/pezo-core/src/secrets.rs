@@ -17,6 +17,10 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "XAI_API_KEY",
     "CUSTOM_API_KEY",
     "CUSTOM_BASE_URL",
+    "TAVILY_API_KEY",
+    "CONTEXT_DEV_API_KEY",
+    "BRAVE_API_KEY",
+    "SEARXNG_URL",
     "GITHUB_TOKEN",
     "CANVA_ACCESS_TOKEN",
     "TELEGRAM_BOT_TOKEN",
@@ -68,7 +72,7 @@ impl SecretVault {
                 KeyStatusEntry {
                     name: name.to_string(),
                     configured: in_proc || in_file,
-                    is_secret: !matches!(name, "TELEGRAM_CHAT_ID" | "CUSTOM_BASE_URL"),
+                    is_secret: !matches!(name, "TELEGRAM_CHAT_ID" | "CUSTOM_BASE_URL" | "SEARXNG_URL"),
                 }
             })
             .collect();

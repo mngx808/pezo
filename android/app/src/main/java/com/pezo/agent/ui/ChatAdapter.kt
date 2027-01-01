@@ -62,6 +62,7 @@ class ChatAdapter(
 
     private val items = ArrayList<ChatMessageItem>()
     private var playingMessageId: String? = null
+    private var loadingMessageId: String? = null
     private var fontScale: Float = 1.0f
     private var svgImageLoader: ImageLoader? = null
 
@@ -74,11 +75,19 @@ class ChatAdapter(
     }
 
     fun setPlayingMessageId(id: String?) {
-        if (playingMessageId == id) return
-        val prev = playingMessageId
-        playingMessageId = id
+        setTtsState(id, loading = false)
+    }
+
+    fun setTtsState(id: String?, loading: Boolean) {
+        val newPlaying = if (loading) null else id
+        val newLoading = if (loading) id else null
+        if (playingMessageId == newPlaying && loadingMessageId == newLoading) return
+        val prevPlay = playingMessageId
+        val prevLoad = loadingMessageId
+        playingMessageId = newPlaying
+        loadingMessageId = newLoading
         items.forEachIndexed { idx, item ->
-            if (item.id == prev || item.id == id) {
+            if (item.id == prevPlay || item.id == prevLoad || item.id == newPlaying || item.id == newLoading) {
                 notifyItemChanged(idx)
             }
         }
@@ -260,7 +269,10 @@ class ChatAdapter(
             Toast.makeText(v.context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
         }
 
+        val isLoadingAudio = msg.id == loadingMessageId
         val isSpeaking = msg.id == playingMessageId
+        b.pbReadAloudLoading.visibility = if (isLoadingAudio) View.VISIBLE else View.GONE
+        b.btnReadAloud.visibility = if (isLoadingAudio) View.GONE else View.VISIBLE
         b.btnReadAloud.setImageResource(if (isSpeaking) R.drawable.ic_stop else R.drawable.ic_volume_up)
         b.btnReadAloud.imageTintList = ColorStateList.valueOf(
             if (isSpeaking) 0xFFF87171.toInt() else 0xFF2DD4BF.toInt(),

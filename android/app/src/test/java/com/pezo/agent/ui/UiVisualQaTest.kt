@@ -515,4 +515,105 @@ class UiVisualQaTest {
         assertTrue("Take Control banner overlaps status bar! top=${takeCtrlB[1]}", takeCtrlB[1] >= STATUS_BAR_H)
         assertTrue("Take Control banner must be visible when agent drives browser", browser.binding.bannerAgentControl.visibility == View.VISIBLE)
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ar-w360dp-h780dp-xxhdpi")
+    fun renderAndVerify11Phase1Features() {
+        // 1) Audio Player Bar + USAGE_MEDIA + Direct CLI Manager entry (Drawer + Quick bar)
+        val mainCtrl = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val main = mainCtrl.get()
+        val app = main.application as com.pezo.agent.PezoApp
+        assertTrue(
+            "VoiceController must route audio via AudioAttributes.USAGE_MEDIA",
+            app.voiceController.playbackAudioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA,
+        )
+
+        main.binding.audioPlayerBar.visibility = View.VISIBLE
+        main.binding.pbAudioBarLoading.visibility = View.VISIBLE
+        main.binding.tvAudioNowPlaying.text = "جارٍ تجهيز الصوت…"
+        main.binding.seekAudioProgress.max = 1000
+        main.binding.seekAudioProgress.progress = 350
+        main.binding.btnQuickCliManager.performClick()
+        val startedFromQuick = org.robolectric.Shadows.shadowOf(main).nextStartedActivity
+        assertTrue(
+            "Quick CLI button must open TerminalActivity on TAB_CLI",
+            startedFromQuick?.component?.className == TerminalActivity::class.java.name &&
+                startedFromQuick.getIntExtra(TerminalActivity.EXTRA_INITIAL_TAB, -1) == TerminalActivity.TAB_CLI,
+        )
+        assertTrue(
+            "Drawer CLI entry must mention OpenCode / agy",
+            main.binding.tvNavCliManager.text.toString().contains("OpenCode") &&
+                main.binding.tvNavCliManager.text.toString().contains("agy"),
+        )
+        main.binding.navCliManager.performClick()
+        val startedFromDrawer = org.robolectric.Shadows.shadowOf(main).nextStartedActivity
+        assertTrue(
+            "Drawer CLI button must open TerminalActivity on TAB_CLI",
+            startedFromDrawer?.component?.className == TerminalActivity::class.java.name &&
+                startedFromDrawer.getIntExtra(TerminalActivity.EXTRA_INITIAL_TAB, -1) == TerminalActivity.TAB_CLI,
+        )
+
+        val mainRoot = simulateInsetsAndLayout(main)
+        val audioBarBounds = viewBoundsInRoot(main.binding.audioPlayerBar, mainRoot)
+        val seekBounds = viewBoundsInRoot(main.binding.seekAudioProgress, mainRoot)
+        assertTrue("Audio player bar overlaps status bar! top=${audioBarBounds[1]}", audioBarBounds[1] >= STATUS_BAR_H)
+        assertTrue("SeekBar must be visible inside audioPlayerBar!", main.binding.seekAudioProgress.visibility == View.VISIBLE && seekBounds[2] > seekBounds[0])
+        renderWithSystemBars(mainRoot, "11_phase1_audio_bar_cli_entry.png")
+
+        // 2) BrowserActivity LTR URL bar, Arabic nav controls, progress bar
+        val browserCtrl = Robolectric.buildActivity(BrowserActivity::class.java).create().start().visible()
+        val browser = browserCtrl.get()
+        browser.binding.pbBrowserLoading.visibility = View.VISIBLE
+        browser.binding.pbBrowserLoading.progress = 45
+        val browserRoot = simulateInsetsAndLayout(browser)
+        assertTrue("Browser URL bar must force LTR text direction", browser.binding.etBrowserUrl.textDirection == View.TEXT_DIRECTION_LTR)
+        assertTrue("Browser back button must be Arabic", browser.binding.btnBrowserBack.text.toString().contains("رجوع"))
+        assertTrue("Browser forward button must be Arabic", browser.binding.btnBrowserForward.text.toString().contains("تقدم"))
+        assertTrue("Browser reload button must be Arabic", browser.binding.btnBrowserReload.text.toString().contains("تحديث"))
+        assertTrue("Browser home button must be Arabic", browser.binding.btnBrowserHome.text.toString().contains("الرئيسية"))
+        assertTrue("Browser progress bar must be visible when loading", browser.binding.pbBrowserLoading.visibility == View.VISIBLE)
+        renderWithSystemBars(browserRoot, "12_phase1_browser_ar.png")
+
+        // 3) ApiKeysSettingsActivity: Custom Provider Studio + Voice Picker + Language Toggle + Arabic default
+        val keysCtrl = Robolectric.buildActivity(ApiKeysSettingsActivity::class.java).create().start().visible()
+        val keys = keysCtrl.get()
+        val keysRoot = simulateInsetsAndLayout(keys)
+        assertTrue("Custom provider card must be visible", keys.binding.cardCustomProviders.visibility == View.VISIBLE)
+        assertTrue("OpenCode Zen preset chip must exist", keys.binding.chipPresetOpenCodeZen.text.toString().contains("OpenCode Zen"))
+        assertTrue("Save custom provider button must be Arabic", keys.binding.btnSaveCustomProvider.text.toString().contains("حفظ"))
+        assertTrue("Test custom provider button must be Arabic", keys.binding.btnTestCustomProvider.text.toString().contains("اختبار"))
+        assertTrue("Voice selector button must exist", keys.binding.btnSelectVoice.visibility == View.VISIBLE)
+        assertTrue("Arabic language toggle must exist", keys.binding.btnLangAr.text.toString().contains("العربية"))
+        assertTrue("English language toggle must exist", keys.binding.btnLangEn.text.toString().contains("English"))
+        val keysSaveB = viewBoundsInRoot(keys.binding.btnSaveKeys, keysRoot)
+        assertTrue("Save button trapped behind nav bar! bottom=${keysSaveB[3]}", keysSaveB[3] <= SCREEN_H - NAV_BAR_H)
+        renderWithSystemBars(keysRoot, "13_phase1_custom_providers_ar.png")
+
+        // 4) McpSettingsActivity: Honest 3-state Arabic badges & disabled OAuth toggle for Canva
+        val mcpCtrl = Robolectric.buildActivity(McpSettingsActivity::class.java).create().start().visible()
+        val mcp = mcpCtrl.get()
+        val canva = McpServerItem("canva", "Canva", "Design", "streamable_http", "design", "design", "#00C4CC", "OAuth", null, enabled = false, pinned = true, authKind = "oauth_unconfigured", authConfigured = false)
+        val github = McpServerItem("github", "GitHub", "Repos", "stdio", "developer", "code", "#7C6AFF", "Needs Token", null, enabled = false, pinned = true, authKind = "needs_token", authConfigured = false)
+        val fs = McpServerItem("filesystem", "Filesystem", "Local", "stdio", "storage", "storage", "#F5B841", "No Auth", null, enabled = false, pinned = true, authKind = "local_ready", authConfigured = true)
+        mcp.adapter.submitList(listOf(canva, github, fs))
+        val mcpRoot = simulateInsetsAndLayout(mcp)
+        val canvaHolder = mcp.adapter.createViewHolder(mcp.binding.rvMcpCatalog, 0)
+        mcp.adapter.onBindViewHolder(canvaHolder, 0)
+        val ghHolder = mcp.adapter.createViewHolder(mcp.binding.rvMcpCatalog, 0)
+        mcp.adapter.onBindViewHolder(ghHolder, 1)
+        val fsHolder = mcp.adapter.createViewHolder(mcp.binding.rvMcpCatalog, 0)
+        mcp.adapter.onBindViewHolder(fsHolder, 2)
+        assertTrue("Canva OAuth switch must be disabled", !canvaHolder.binding.swMcpEnabled.isEnabled && !canvaHolder.binding.swMcpEnabled.isChecked)
+        assertTrue("Canva badge must state OAuth unconfigured in Arabic", canvaHolder.binding.tvAuthBadge.text.toString().contains("يتطلب إعداد OAuth"))
+        assertTrue("GitHub badge must state needs token in Arabic", ghHolder.binding.tvAuthBadge.text.toString().contains("يحتاج مفتاح/توكن"))
+        assertTrue("Filesystem badge must state local ready in Arabic", fsHolder.binding.tvAuthBadge.text.toString().contains("جاهز محلياً"))
+        renderWithSystemBars(mcpRoot, "14_phase1_honest_mcp_ar.png")
+
+        // 5) Default Arabic locale & العربية / English toggle persistence
+        assertTrue("Default app locale must be Arabic", LocaleHelper.isArabic(app))
+        LocaleHelper.applyAndPersist(app, "en")
+        assertTrue("Locale must switch to English", !LocaleHelper.isArabic(app))
+        LocaleHelper.applyAndPersist(app, "ar")
+        assertTrue("Locale must switch back to Arabic", LocaleHelper.isArabic(app))
+    }
 }

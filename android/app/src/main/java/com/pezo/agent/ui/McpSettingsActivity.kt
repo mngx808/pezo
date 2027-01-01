@@ -16,9 +16,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * In-app MCP Store showing famous real MCPs first (GitHub, Canva, Google Drive, Filesystem,
- * Obscura Web, Telegram, YouTube, Notion, Obsidian…) with instant in-app search across all
- * 1,050+ integrations and clean per-MCP toggle switches (no external website needed).
+ * متجر أدوات MCP داخل التطبيق مع حالات اتصال صادقة (بدون أزرار وهمية):
+ * - جاهز محلياً (بدون ربط)
+ * - يحتاج مفتاح/توكن (يفتح نافذة الربط والتحقق الفعلي)
+ * - يتطلب إعداد OAuth — غير مفعّل بعد (المفتاح معطّل)
  */
 class McpSettingsActivity : AppCompatActivity() {
 
@@ -31,18 +32,18 @@ class McpSettingsActivity : AppCompatActivity() {
     private val app get() = application as PezoApp
 
     private val defaultCategories = listOf(
-        "all" to "Popular",
-        "enabled" to "Enabled",
-        "developer" to "Developer",
-        "design" to "Design",
-        "storage" to "Storage",
-        "web" to "Web",
-        "communication" to "Chat",
-        "productivity" to "Productivity",
-        "database" to "Database",
-        "ai" to "AI",
-        "media" to "Media",
-        "finance" to "Finance",
+        "all" to "الأكثر شهرة",
+        "enabled" to "المفعّل",
+        "developer" to "تطوير",
+        "design" to "تصميم",
+        "storage" to "تخزين",
+        "web" to "ويب",
+        "communication" to "تواصل",
+        "productivity" to "إنتاجية",
+        "database" to "قواعد بيانات",
+        "ai" to "ذكاء اصطناعي",
+        "media" to "وسائط",
+        "finance" to "مالية",
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,23 +56,50 @@ class McpSettingsActivity : AppCompatActivity() {
         binding.toolbarMcp.setNavigationOnClickListener { finish() }
 
         adapter = McpCatalogAdapter { item, enabled, done ->
+            val honesty = McpAuthDialogHelper.classify(item)
+            if (enabled && honesty == McpAuthDialogHelper.HonestyState.OAUTH_UNCONFIGURED) {
+                Toast.makeText(
+                    this,
+                    "يتطلب إعداد OAuth — غير مفعّل بعد",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                done(false)
+                return@McpCatalogAdapter
+            }
+            if (enabled && honesty == McpAuthDialogHelper.HonestyState.NEEDS_TOKEN) {
+                McpAuthDialogHelper.showTokenSetupDialog(this, lifecycleScope, item) {
+                    loadCatalog()
+                }
+                done(false)
+                return@McpCatalogAdapter
+            }
+
             lifecycleScope.launch {
                 runCatching { app.api.toggleMcp(item.id, enabled) }
                     .onSuccess { res ->
                         Toast.makeText(
                             this@McpSettingsActivity,
-                            "${item.title}: ${if (res.enabled) "ON ✓" else "OFF"} (${res.activeToolCount} tools)",
+                            "${item.title}: ${if (res.enabled) "● متصل ✓" else "متوقف"} (${res.activeToolCount} أداة)",
                             Toast.LENGTH_SHORT,
                         ).show()
                         done(true)
                         loadCatalog()
                     }
                     .onFailure { err ->
-                        Toast.makeText(
-                            this@McpSettingsActivity,
-                            "Toggle failed: ${err.message}",
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("AUTH_REQUIRED", ignoreCase = true) &&
+                            honesty != McpAuthDialogHelper.HonestyState.OAUTH_UNCONFIGURED
+                        ) {
+                            McpAuthDialogHelper.showTokenSetupDialog(this@McpSettingsActivity, lifecycleScope, item) {
+                                loadCatalog()
+                            }
+                        } else {
+                            Toast.makeText(
+                                this@McpSettingsActivity,
+                                "تعذر التفعيل: $msg",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                         done(false)
                     }
             }
@@ -84,20 +112,20 @@ class McpSettingsActivity : AppCompatActivity() {
 
         binding.btnSyncCatalog.setOnClickListener {
             binding.btnSyncCatalog.isEnabled = false
-            binding.tvCatalogSummary.text = "Refreshing in-app MCP catalog…"
+            binding.tvCatalogSummary.text = "جارٍ تحديث قائمة أدوات MCP…"
             lifecycleScope.launch {
                 val url = app.keyStore.getMcpRegistryUrl()
                 runCatching { app.api.syncMcpCatalog(limit = 1200, registryUrl = url) }
                     .onSuccess { total ->
                         Toast.makeText(
                             this@McpSettingsActivity,
-                            "Catalog updated ($total MCPs ready in-app)",
+                            "تم تحديث القائمة ($total أداة MCP)",
                             Toast.LENGTH_SHORT,
                         ).show()
                         loadCatalog()
                     }
                     .onFailure { err ->
-                        binding.tvCatalogSummary.text = "Refresh failed: ${err.message}"
+                        binding.tvCatalogSummary.text = "فشل التحديث: ${err.message}"
                     }
                 binding.btnSyncCatalog.isEnabled = true
             }
@@ -170,16 +198,16 @@ class McpSettingsActivity : AppCompatActivity() {
             }
                 .onSuccess { page ->
                     val modeLabel = if (q.isEmpty() && selectedCategory == "all" && !enabledOnly) {
-                        "Popular MCPs first"
+                        "الأدوات الأشهر أولاً"
                     } else {
-                        "Found ${page.matched}"
+                        "تم العثور على ${page.matched}"
                     }
                     binding.tvCatalogSummary.text =
-                        "$modeLabel • ${page.totalCatalog} in-app MCPs • ${page.enabledCount} enabled"
+                        "$modeLabel • ${page.totalCatalog} أداة • ${page.enabledCount} مفعّلة"
                     adapter.submitList(page.items)
                 }
                 .onFailure { err ->
-                    binding.tvCatalogSummary.text = "Cannot reach pezo-core: ${err.message}"
+                    binding.tvCatalogSummary.text = "تعذر الاتصال بنواة بيزو: ${err.message}"
                 }
         }
     }

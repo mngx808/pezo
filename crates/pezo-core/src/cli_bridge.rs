@@ -218,6 +218,14 @@ impl CliProviderBridge {
         Ok(actual)
     }
 
+    fn set_last_error(&self, id: &str, err: Option<String>) {
+        if let Ok(mut specs) = self.specs.write() {
+            if let Some(s) = specs.iter_mut().find(|t| t.id == id) {
+                s.last_error = err;
+            }
+        }
+    }
+
     /// Installs a modular CLI binary from bytes or URL with SHA-256 verification.
     pub async fn install_tool(
         &self,
@@ -241,19 +249,34 @@ impl CliProviderBridge {
             .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
             .build()?;
 
-        let resp = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| PezoError::Tool(format!("CLI download failed ({url}): {e}")))?;
+        let resp = match client.get(url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("CLI download failed ({url}): {e}");
+                self.set_last_error(id, Some(msg.clone()));
+                return Err(PezoError::Tool(msg));
+            }
+        };
         if !resp.status().is_success() {
-            return Err(PezoError::Tool(format!(
-                "CLI download returned HTTP {}",
-                resp.status()
-            )));
+            let msg = format!("CLI download returned HTTP {}", resp.status());
+            self.set_last_error(id, Some(msg.clone()));
+            return Err(PezoError::Tool(msg));
         }
-        let bytes = resp.bytes().await?;
-        let sha = Self::verify_sha256(&bytes, expected_sha256.or(spec.expected_sha256.as_deref()))?;
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = format!("CLI download body failed: {e}");
+                self.set_last_error(id, Some(msg.clone()));
+                return Err(PezoError::Tool(msg));
+            }
+        };
+        let sha = match Self::verify_sha256(&bytes, expected_sha256.or(spec.expected_sha256.as_deref())) {
+            Ok(h) => h,
+            Err(e) => {
+                self.set_last_error(id, Some(e.to_string()));
+                return Err(e);
+            }
+        };
 
         let bin_path = self.binary_path(id);
         if let Some(parent) = bin_path.parent() {
@@ -266,6 +289,7 @@ impl CliProviderBridge {
             let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
         }
 
+        self.set_last_error(id, None);
         self.refresh_installed_flags();
         Ok(json!({
             "id": id,
@@ -281,6 +305,7 @@ impl CliProviderBridge {
     pub fn start_tool(&self, id: &str, custom_api_url: Option<&str>, remote_ssh_id: Option<&str>) -> Result<Value> {
         let cfg = self.config();
         let mut stopped_previous = Vec::new();
+        let mut spawn_err: Option<String> = None;
 
         {
             let mut run_map = self
@@ -313,14 +338,19 @@ impl CliProviderBridge {
             let mut pid: u32 = 0;
 
             if remote_ssh_id.is_none() && local_bin.is_file() {
-                if let Ok(child) = std::process::Command::new(&local_bin)
+                match std::process::Command::new(&local_bin)
                     .arg("serve")
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                 {
-                    pid = child.id();
-                    spawned_child = Some(child);
+                    Ok(child) => {
+                        pid = child.id();
+                        spawned_child = Some(child);
+                    }
+                    Err(e) => {
+                        spawn_err = Some(format!("فشل تشغيل الأداة محلياً: {e}"));
+                    }
                 }
             }
 
@@ -338,6 +368,7 @@ impl CliProviderBridge {
         if let Ok(mut specs) = self.specs.write() {
             if let Some(s) = specs.iter_mut().find(|t| t.id == id) {
                 s.running = true;
+                s.last_error = spawn_err.clone();
                 s.last_used_at = Some(Utc::now().to_rfc3339());
                 if let Some(u) = custom_api_url.map(str::trim).filter(|u| !u.is_empty()) {
                     s.api_base_url = u.trim_end_matches('/').to_string();

@@ -678,6 +678,7 @@ pub struct MultiLlmRouter {
     verified_cache: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ProviderKind, Vec<PulseModelEntry>>>>,
     deleted_keys: std::sync::Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     live_overrides: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, String>>>,
+    app_control: Option<std::sync::Arc<crate::app_control::AppControlManager>>,
 }
 
 impl MultiLlmRouter {
@@ -700,7 +701,38 @@ impl MultiLlmRouter {
             verified_cache: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             deleted_keys: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
             live_overrides: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            app_control: None,
         })
+    }
+
+    pub fn with_app_control(
+        mut self,
+        app_control: std::sync::Arc<crate::app_control::AppControlManager>,
+    ) -> Self {
+        self.app_control = Some(app_control);
+        self
+    }
+
+    fn find_custom_provider(
+        &self,
+        model_id: Option<&str>,
+    ) -> Option<(crate::app_control::CustomProviderConfig, String)> {
+        let model = model_id.map(str::trim).filter(|s| !s.is_empty())?;
+        let ac = self.app_control.as_ref()?;
+        let reg = ac.model_registry();
+        for cp in reg.custom_providers {
+            if !cp.enabled || cp.base_url.trim().is_empty() {
+                continue;
+            }
+            if cp
+                .model_ids
+                .iter()
+                .any(|m| m.trim().eq_ignore_ascii_case(model))
+            {
+                return Some((cp, model.to_string()));
+            }
+        }
+        None
     }
 
     fn all_kinds() -> &'static [ProviderKind] {
@@ -1431,6 +1463,20 @@ pub fn extract_think_tags(raw: &str) -> (String, Option<String>) {
 #[async_trait]
 impl LlmClient for MultiLlmRouter {
     async fn complete(&self, request: LlmRequest) -> Result<LlmResponse> {
+        if let Some((cp, model)) = self.find_custom_provider(request.model_override.as_deref()) {
+            let base = cp.base_url.trim_end_matches('/');
+            let (content, thinking, used_model) = self
+                .call_openai_compat(ProviderKind::Custom, base, &cp.api_key, &model, &request, false)
+                .await?;
+            return Ok(LlmResponse {
+                content,
+                thinking,
+                provider: ProviderKind::Custom,
+                model: used_model,
+                fallback_used: false,
+            });
+        }
+
         let has_images = request.messages.iter().any(|m| !m.images.is_empty());
         let mut candidates = self.route_order(&request);
 
@@ -2104,5 +2150,62 @@ mod tests {
             router.resolve_provider_key(ProviderKind::NvidiaNim, &cfg.nvidia).as_deref(),
             Some("new-live-key")
         );
+    }
+
+    #[tokio::test]
+    async fn routes_custom_provider_from_app_control() {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["model"], "openrouter/test-model");
+                Json(json!({
+                    "choices": [{ "message": { "content": "مرحباً من المزود المخصص!" } }]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let ac = std::sync::Arc::new(crate::app_control::AppControlManager::new(dir.path()));
+        ac.manage_models(
+            "add_custom_provider",
+            &[],
+            None,
+            Some(crate::app_control::CustomProviderConfig {
+                id: "my-custom".into(),
+                label: "My Custom".into(),
+                base_url: format!("http://{addr}/v1"),
+                api_key: "sk-custom-test".into(),
+                model_ids: vec!["openrouter/test-model".into()],
+                enabled: true,
+            }),
+        )
+        .unwrap();
+
+        let cfg = PezoConfig::for_paths(
+            dir.path().join("b.db"),
+            dir.path().join("s.json"),
+            dir.path().to_path_buf(),
+        );
+        let router = MultiLlmRouter::from_config(&cfg).unwrap().with_app_control(ac);
+        let resp = router
+            .complete(LlmRequest {
+                role: LlmRole::Planner,
+                messages: vec![ChatMessage::user("hi")],
+                temperature: 0.2,
+                max_tokens: Some(64),
+                provider_override: None,
+                model_override: Some("openrouter/test-model".into()),
+                thinking: ThinkingEffort::Off,
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.provider, ProviderKind::Custom);
+        assert_eq!(resp.content, "مرحباً من المزود المخصص!");
     }
 }

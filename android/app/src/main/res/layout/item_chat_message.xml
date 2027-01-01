@@ -276,11 +276,19 @@
                 android:layout_height="34dp"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/bg_icon_circle_muted"
-                android:contentDescription="Read Aloud"
+                android:contentDescription="قراءة صوتية"
                 android:padding="7dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_volume_up"
                 app:tint="@color/pezo_accent" />
+
+            <ProgressBar
+                android:id="@+id/pbReadAloudLoading"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginStart="8dp"
+                android:indeterminateTint="@color/pezo_accent"
+                android:visibility="gone" />
 
             <View
                 android:layout_width="0dp"

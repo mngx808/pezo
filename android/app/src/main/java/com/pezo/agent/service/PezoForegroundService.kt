@@ -45,9 +45,19 @@ class PezoForegroundService : Service() {
     companion object {
         private const val TAG = "PezoForegroundService"
         const val CHANNEL_ID = "pezo_agent_fg_channel"
+        const val MEDIA_CHANNEL_ID = "pezo_media_playback_channel"
         const val NOTIFICATION_ID = 7420
+        const val MEDIA_NOTIFICATION_ID = 7421
         const val ACTION_STOP = "com.pezo.agent.ACTION_STOP_SERVICE"
         const val ACTION_RESTART = "com.pezo.agent.ACTION_RESTART_SERVICE"
+        const val ACTION_MEDIA_UPDATE = "com.pezo.agent.ACTION_MEDIA_UPDATE"
+        const val ACTION_MEDIA_PLAY_PAUSE = "com.pezo.agent.ACTION_MEDIA_PLAY_PAUSE"
+        const val ACTION_MEDIA_STOP = "com.pezo.agent.ACTION_MEDIA_STOP"
+        const val EXTRA_MEDIA_ACTIVE = "extra_media_active"
+        const val EXTRA_MEDIA_PLAYING = "extra_media_playing"
+        const val EXTRA_MEDIA_LOADING = "extra_media_loading"
+        const val EXTRA_MEDIA_TITLE = "extra_media_title"
+        const val EXTRA_MEDIA_VOICE = "extra_media_voice"
 
         private val _isCoreHealthy = MutableStateFlow(false)
         val isCoreHealthy: StateFlow<Boolean> = _isCoreHealthy.asStateFlow()
@@ -57,14 +67,39 @@ class PezoForegroundService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, PezoForegroundService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun restart(context: Context) {
             val intent = Intent(context, PezoForegroundService::class.java).apply {
                 action = ACTION_RESTART
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun updateMediaPlayback(
+            context: Context,
+            active: Boolean,
+            playing: Boolean,
+            loading: Boolean,
+            title: String,
+            voiceLabel: String,
+        ) {
+            val intent = Intent(context, PezoForegroundService::class.java).apply {
+                action = ACTION_MEDIA_UPDATE
+                putExtra(EXTRA_MEDIA_ACTIVE, active)
+                putExtra(EXTRA_MEDIA_PLAYING, playing)
+                putExtra(EXTRA_MEDIA_LOADING, loading)
+                putExtra(EXTRA_MEDIA_TITLE, title)
+                putExtra(EXTRA_MEDIA_VOICE, voiceLabel)
+            }
+            runCatching {
+                if (active) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
         }
     }
 
@@ -75,7 +110,7 @@ class PezoForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
-        val notif = buildNotification("Starting Pezo Core on localhost…")
+        val notif = buildNotification("جارٍ تشغيل نواة بيزو محلياً…")
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -94,8 +129,10 @@ class PezoForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         when (intent?.action) {
             ACTION_STOP -> {
+                nm.cancel(MEDIA_NOTIFICATION_ID)
                 stopCoreProcess()
                 stopSelf()
                 return START_NOT_STICKY
@@ -103,6 +140,25 @@ class PezoForegroundService : Service() {
             ACTION_RESTART -> {
                 stopCoreProcess()
                 startSupervisor()
+            }
+            ACTION_MEDIA_UPDATE -> {
+                val active = intent.getBooleanExtra(EXTRA_MEDIA_ACTIVE, false)
+                if (!active) {
+                    nm.cancel(MEDIA_NOTIFICATION_ID)
+                } else {
+                    val playing = intent.getBooleanExtra(EXTRA_MEDIA_PLAYING, false)
+                    val loading = intent.getBooleanExtra(EXTRA_MEDIA_LOADING, false)
+                    val title = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty()
+                    val voice = intent.getStringExtra(EXTRA_MEDIA_VOICE).orEmpty()
+                    nm.notify(MEDIA_NOTIFICATION_ID, buildMediaNotification(title, voice, playing, loading))
+                }
+            }
+            ACTION_MEDIA_PLAY_PAUSE -> {
+                (application as? PezoApp)?.voiceController?.togglePauseResume()
+            }
+            ACTION_MEDIA_STOP -> {
+                (application as? PezoApp)?.voiceController?.stopPlayback()
+                nm.cancel(MEDIA_NOTIFICATION_ID)
             }
             else -> {
                 if (supervisorJob?.isActive != true) {
@@ -295,6 +351,16 @@ class PezoForegroundService : Service() {
                 description = getString(R.string.notif_channel_desc)
             }
             nm.createNotificationChannel(ch)
+
+            val mediaCh = NotificationChannel(
+                MEDIA_CHANNEL_ID,
+                getString(R.string.media_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = getString(R.string.media_channel_desc)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(mediaCh)
         }
     }
 
@@ -314,11 +380,56 @@ class PezoForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Pezo Autonomous Agent")
+            .setContentTitle("مساعد بيزو الذاتي")
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopIntent)
+            .build()
+    }
+
+    private fun buildMediaNotification(
+        title: String,
+        voiceLabel: String,
+        playing: Boolean,
+        loading: Boolean,
+    ): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val playPauseIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, PezoForegroundService::class.java).apply { action = ACTION_MEDIA_PLAY_PAUSE },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, PezoForegroundService::class.java).apply { action = ACTION_MEDIA_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val statusText = when {
+            loading -> "جارٍ تجهيز الصوت…"
+            playing -> "جارٍ التشغيل • $voiceLabel"
+            else -> "متوقف مؤقتاً • $voiceLabel"
+        }
+        val actionLabel = if (playing) "إيقاف مؤقت" else "تشغيل"
+        val actionIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+
+        return NotificationCompat.Builder(this, MEDIA_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setContentTitle(title.ifBlank { "رد بيزو الصوتي" })
+            .setContentText(statusText)
+            .setOngoing(playing || loading)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .addAction(actionIcon, actionLabel, playPauseIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopIntent)
             .build()
     }
 }

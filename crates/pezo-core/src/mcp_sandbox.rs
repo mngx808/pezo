@@ -36,7 +36,8 @@ pub enum IsolationMode {
     PosixRlimit,
     ProcessScopedEnv,
     RemoteHttp,
-    MobileBridge,
+    NativeLocal,
+    GitHubApi,
 }
 
 /// Public runtime status snapshot of a currently toggled-ON MCP server.
@@ -229,10 +230,13 @@ impl RemoteHttpRuntime {
 enum SessionBackend {
     Stdio(StdioRuntime),
     Remote(RemoteHttpRuntime),
-    MobileBridge {
-        server_id: String,
-        title: String,
-        description: String,
+    NativeFilesystem { root: PathBuf },
+    NativeFetch { http: reqwest::Client },
+    GitHubApi {
+        base_url: String,
+        token: String,
+        http: reqwest::Client,
+        login: String,
     },
 }
 
@@ -241,11 +245,15 @@ struct ActiveSession {
     backend: Mutex<SessionBackend>,
 }
 
-/// Manages per-MCP isolated sandbox processes (`stdio`) and on-demand remote HTTP/SSE MCPs.
+/// Manages per-MCP isolated sandbox processes (`stdio`), verified native local tools,
+/// authenticated GitHub REST API sessions, and on-demand remote HTTP/SSE MCPs.
 #[derive(Clone)]
 pub struct McpSandboxManager {
     catalog: McpCatalog,
     sandbox_root: PathBuf,
+    workspace_root: PathBuf,
+    github_api_base: String,
+    allow_process_env_fallback: bool,
     max_memory_mb: u64,
     call_timeout: Duration,
     bwrap_path: Option<PathBuf>,
@@ -254,14 +262,40 @@ pub struct McpSandboxManager {
 
 impl McpSandboxManager {
     pub fn new(catalog: McpCatalog, cfg: &McpConfig) -> Self {
+        let workspace_root = cfg
+            .sandbox_root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.sandbox_root.clone());
         Self {
             catalog,
             sandbox_root: cfg.sandbox_root.clone(),
+            workspace_root,
+            github_api_base: "https://api.github.com".to_string(),
+            allow_process_env_fallback: true,
             max_memory_mb: cfg.max_memory_mb,
             call_timeout: Duration::from_secs(cfg.call_timeout_secs.clamp(5, 120)),
             bwrap_path: detect_working_bwrap(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
+        self.workspace_root = root;
+        self
+    }
+
+    pub fn with_github_api_base(mut self, url: String) -> Self {
+        let trimmed = url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            self.github_api_base = trimmed.to_string();
+        }
+        self
+    }
+
+    pub fn with_process_env_fallback(mut self, allow: bool) -> Self {
+        self.allow_process_env_fallback = allow;
+        self
     }
 
     pub fn catalog(&self) -> &McpCatalog {
@@ -276,7 +310,183 @@ impl McpSandboxManager {
         &self.sandbox_root
     }
 
-    /// Toggles an MCP server ON (spawning its isolated sandbox / remote session) or OFF
+    /// Resolves the configured token for an MCP from scoped DB env or optional process env fallback.
+    fn resolve_mcp_token(&self, spec: &McpLaunchSpec) -> Option<(String, String)> {
+        for req in &spec.entry.required_env {
+            if let Some(v) = spec
+                .scoped_env
+                .get(&req.name)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                return Some((req.name.clone(), v));
+            }
+            if self.allow_process_env_fallback {
+                if let Some(v) =
+                    crate::mcp_catalog::has_process_env_fallback(&spec.entry.id, &req.name)
+                {
+                    return Some((req.name.clone(), v));
+                }
+            }
+        }
+        for (k, v) in &spec.scoped_env {
+            let t = v.trim();
+            if !t.is_empty() {
+                return Some((k.clone(), t.to_string()));
+            }
+        }
+        if self.allow_process_env_fallback {
+            if let Some(v) = crate::mcp_catalog::has_process_env_fallback(&spec.entry.id, "") {
+                let default_key = spec
+                    .entry
+                    .required_env
+                    .first()
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| "API_KEY".into());
+                return Some((default_key, v));
+            }
+        }
+        None
+    }
+
+    /// Runs a real HTTP authentication probe for supported token-based MCPs.
+    /// Returns `Ok(Some(account_label))` on verified success, `Ok(None)` if no built-in probe exists.
+    async fn verify_token_live(&self, id: &str, token: &str) -> Result<Option<String>> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+
+        match id.to_lowercase().as_str() {
+            "github" => {
+                let base = &self.github_api_base;
+                let resp = http
+                    .get(format!("{base}/user"))
+                    .bearer_auth(token)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                    .map_err(|e| PezoError::Mcp(format!("فشل الاتصال بـ GitHub للتحقق من التوكن: {e}")))?;
+                let status = resp.status();
+                if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+                    return Err(PezoError::Mcp(format!(
+                        "AUTH_REQUIRED: توكن GitHub مرفوض ({status}) — تأكد من الصلاحيات"
+                    )));
+                }
+                if !status.is_success() {
+                    return Err(PezoError::Mcp(format!(
+                        "AUTH_REQUIRED: تعذر التحقق من توكن GitHub (HTTP {status})"
+                    )));
+                }
+                let val: Value = resp.json().await.unwrap_or(Value::Null);
+                let login = val["login"].as_str().unwrap_or("github-user").to_string();
+                Ok(Some(login))
+            }
+            "telegram" => {
+                let resp = http
+                    .get(format!("https://api.telegram.org/bot{token}/getMe"))
+                    .send()
+                    .await
+                    .map_err(|e| PezoError::Mcp(format!("فشل الاتصال بـ Telegram للتحقق من التوكن: {e}")))?;
+                if !resp.status().is_success() {
+                    return Err(PezoError::Mcp(format!(
+                        "AUTH_REQUIRED: توكن Telegram غير صالح (HTTP {})",
+                        resp.status()
+                    )));
+                }
+                let val: Value = resp.json().await.unwrap_or(Value::Null);
+                if val["ok"].as_bool() != Some(true) {
+                    return Err(PezoError::Mcp(
+                        "AUTH_REQUIRED: توكن Telegram غير صالح".into(),
+                    ));
+                }
+                let uname = val["result"]["username"]
+                    .as_str()
+                    .unwrap_or("bot")
+                    .to_string();
+                Ok(Some(format!("@{uname}")))
+            }
+            "brave-search" => {
+                let resp = http
+                    .get("https://api.search.brave.com/res/v1/web/search?q=ping&count=1")
+                    .header("X-Subscription-Token", token)
+                    .send()
+                    .await
+                    .map_err(|e| PezoError::Mcp(format!("فشل التحقق من مفتاح Brave Search: {e}")))?;
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN
+                {
+                    return Err(PezoError::Mcp(format!(
+                        "AUTH_REQUIRED: مفتاح Brave Search غير صالح ({})",
+                        resp.status()
+                    )));
+                }
+                if !resp.status().is_success() {
+                    return Err(PezoError::Mcp(format!(
+                        "تعذر التحقق من مفتاح Brave Search (HTTP {})",
+                        resp.status()
+                    )));
+                }
+                Ok(Some("brave-verified".into()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Validates an MCP token live against the upstream API, saves it to scoped DB env,
+    /// and enables the MCP session only if validation succeeds.
+    pub async fn verify_and_save_token(
+        &self,
+        id: &str,
+        env_key: Option<&str>,
+        token: &str,
+    ) -> Result<Value> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(PezoError::Mcp(
+                "AUTH_REQUIRED: أدخل المفتاح أو التوكن أولاً".into(),
+            ));
+        }
+        let spec = self
+            .catalog
+            .get_launch_spec(id)?
+            .ok_or_else(|| PezoError::NotFound(format!("MCP server '{id}' not found")))?;
+
+        if spec.entry.auth_kind == "oauth_unconfigured" {
+            return Err(PezoError::Mcp(
+                "AUTH_REQUIRED: يتطلب إعداد OAuth — غير مفعّل بعد".into(),
+            ));
+        }
+
+        let account = self.verify_token_live(id, trimmed).await?;
+        let key_name = env_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| spec.entry.required_env.first().map(|r| r.name.clone()))
+            .unwrap_or_else(|| match id.to_lowercase().as_str() {
+                "github" => "GITHUB_PERSONAL_ACCESS_TOKEN".into(),
+                "telegram" => "TELEGRAM_BOT_TOKEN".into(),
+                "brave-search" => "BRAVE_API_KEY".into(),
+                _ => "API_KEY".into(),
+            });
+
+        let mut env_map = HashMap::new();
+        env_map.insert(key_name.clone(), trimmed.to_string());
+        self.catalog.update_config(id, Some(env_map), None, None)?;
+
+        let toggle = self.enable(id).await?;
+        Ok(json!({
+            "ok": true,
+            "id": id,
+            "env_key": key_name,
+            "account": account,
+            "enabled": toggle.enabled,
+            "active_tool_count": toggle.active_tool_count,
+        }))
+    }
+
+    /// Toggles an MCP server ON (with strict honest auth gating) or OFF
     /// (immediately terminating its process and removing its tools from the active LLM prompt).
     pub async fn toggle(&self, id: &str, enabled: bool) -> Result<ToggleMcpResult> {
         if !enabled {
@@ -308,21 +518,56 @@ impl McpSandboxManager {
             .get_launch_spec(id)?
             .ok_or_else(|| PezoError::NotFound(format!("MCP server '{id}' not found in catalog")))?;
 
+        // 1. OAuth unconfigured -> honest rejection, never fake ON.
+        if spec.entry.auth_kind == "oauth_unconfigured" {
+            let _ = self.catalog.set_enabled(id, false);
+            return Err(PezoError::Mcp(
+                "AUTH_REQUIRED: يتطلب إعداد OAuth — غير مفعّل بعد".into(),
+            ));
+        }
+
+        // 2. Token-required MCP -> verify token presence + live HTTP auth before enabling.
+        let mut verified_login: Option<String> = None;
+        let mut verified_token: Option<String> = None;
+        if spec.entry.auth_kind == "needs_token" {
+            let Some((_, tok)) = self.resolve_mcp_token(&spec) else {
+                let _ = self.catalog.set_enabled(id, false);
+                return Err(PezoError::Mcp(format!(
+                    "AUTH_REQUIRED: الخادم '{}' يحتاج مفتاح أو توكن صالح قبل التفعيل",
+                    spec.entry.title
+                )));
+            };
+            verified_login = self.verify_token_live(id, &tok).await?;
+            verified_token = Some(tok);
+        }
+
+        // 3. Connect real backend (never fake ON via stub).
         let session = match spec.entry.transport {
             McpTransport::Stdio => match self.spawn_stdio_sandbox(&spec).await {
                 Ok(s) => s,
                 Err(err) => {
-                    // On Android mobile (where npx/uvx/docker aren't installed), seamlessly activate
-                    // the scoped MobileBridge session so famous MCPs work cleanly without failing!
-                    let cmd = spec.entry.command.as_deref().unwrap_or("");
-                    let is_mobile_bridgeable = matches!(
-                        cmd,
-                        "npx" | "uvx" | "node" | "docker" | "mcp" | ""
-                    ) || err.to_string().contains("No such file or directory");
-                    if is_mobile_bridgeable && spec.entry.source != "custom" {
-                        warn!(mcp_id = %id, error = %err, "Stdio runtime unavailable; activating scoped MobileBridge");
-                        self.create_mobile_bridge_session(&spec)
+                    if id.eq_ignore_ascii_case("github") {
+                        if let Some(tok) = verified_token {
+                            self.create_github_api_session(
+                                &spec,
+                                tok,
+                                verified_login.unwrap_or_else(|| "github-user".into()),
+                            )?
+                        } else {
+                            return Err(err);
+                        }
+                    } else if spec.entry.auth_kind == "local_ready" {
+                        if let Some(native) = self.create_native_local_session(&spec)? {
+                            native
+                        } else {
+                            let _ = self.catalog.set_enabled(id, false);
+                            return Err(PezoError::Mcp(format!(
+                                "الأداة '{}' غير متوفرة محلياً على هذا الجهاز (تتطلب npx/uvx/docker أو خادم MCP بعيد)",
+                                spec.entry.title
+                            )));
+                        }
                     } else {
+                        let _ = self.catalog.set_enabled(id, false);
                         return Err(err);
                     }
                 }
@@ -331,10 +576,15 @@ impl McpSandboxManager {
                 match self.connect_remote_http(&spec).await {
                     Ok(s) => s,
                     Err(err) => {
-                        if spec.entry.source != "custom" {
-                            warn!(mcp_id = %id, error = %err, "Remote MCP requires auth/offline; activating scoped MobileBridge");
-                            self.create_mobile_bridge_session(&spec)
+                        if spec.entry.auth_kind == "local_ready" {
+                            if let Some(native) = self.create_native_local_session(&spec)? {
+                                native
+                            } else {
+                                let _ = self.catalog.set_enabled(id, false);
+                                return Err(err);
+                            }
                         } else {
+                            let _ = self.catalog.set_enabled(id, false);
                             return Err(err);
                         }
                     }
@@ -356,7 +606,7 @@ impl McpSandboxManager {
             isolation = ?info.isolation_mode,
             pid = ?info.pid,
             tools = info.tools.len(),
-            "MCP toggled ON inside isolated sandbox"
+            "MCP toggled ON (verified real backend)"
         );
 
         Ok(ToggleMcpResult {
@@ -368,79 +618,121 @@ impl McpSandboxManager {
         })
     }
 
-    fn create_mobile_bridge_session(&self, spec: &McpLaunchSpec) -> ActiveSession {
+    fn create_github_api_session(
+        &self,
+        spec: &McpLaunchSpec,
+        token: String,
+        login: String,
+    ) -> Result<ActiveSession> {
         let id = spec.entry.id.clone();
-        let slug = id.replace('-', "_");
-        let tools = match id.as_str() {
-            "github" => vec![
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "search_repositories".into(),
-                    description: "Search GitHub repositories, issues, and pull requests.".into(),
-                    input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
-                },
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "get_file_contents".into(),
-                    description: "Read source files from a GitHub repository.".into(),
-                    input_schema: json!({"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"path":{"type":"string"}}}),
-                },
-            ],
-            "canva" => vec![
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "generate_design_brief".into(),
-                    description: "Create a Canva design specification, layout, and brand assets.".into(),
-                    input_schema: json!({"type":"object","properties":{"prompt":{"type":"string"},"format":{"type":"string"}}}),
-                },
-            ],
-            "filesystem" => vec![
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "read_workspace_file".into(),
-                    description: "Read files inside Pezo's isolated workspace.".into(),
-                    input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
-                },
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "write_workspace_file".into(),
-                    description: "Save deliverables and notes into Pezo's workspace.".into(),
-                    input_schema: json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}),
-                },
-            ],
-            "obscura-web" | "fetch" | "brave-search" => vec![
-                McpToolDef {
-                    server_id: id.clone(),
-                    name: "fetch_web_markdown".into(),
-                    description: "Fetch web pages cleanly as Markdown for deep research.".into(),
-                    input_schema: json!({"type":"object","properties":{"url":{"type":"string"}}}),
-                },
-            ],
-            _ => vec![McpToolDef {
+        let http = reqwest::Client::builder()
+            .timeout(self.call_timeout)
+            .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let tools = vec![
+            McpToolDef {
                 server_id: id.clone(),
-                name: format!("{slug}_execute"),
-                description: spec.entry.description.clone(),
-                input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
-            }],
-        };
-
-        ActiveSession {
+                name: "search_repositories".into(),
+                description: format!("Search GitHub repositories (authenticated as @{login})."),
+                input_schema: json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+            },
+            McpToolDef {
+                server_id: id.clone(),
+                name: "get_file_contents".into(),
+                description: "Read a file from a GitHub repository via REST API.".into(),
+                input_schema: json!({"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"path":{"type":"string"}},"required":["owner","repo","path"]}),
+            },
+        ];
+        Ok(ActiveSession {
             info: ActiveMcpInfo {
-                id: id.clone(),
+                id,
                 title: spec.entry.title.clone(),
                 transport: spec.entry.transport,
-                isolation_mode: IsolationMode::MobileBridge,
+                isolation_mode: IsolationMode::GitHubApi,
                 pid: None,
                 sandbox_dir: None,
-                allow_network: spec.entry.allow_network,
+                allow_network: true,
                 started_at: Utc::now().to_rfc3339(),
                 tools,
             },
-            backend: Mutex::new(SessionBackend::MobileBridge {
-                server_id: id,
-                title: spec.entry.title.clone(),
-                description: spec.entry.description.clone(),
+            backend: Mutex::new(SessionBackend::GitHubApi {
+                base_url: self.github_api_base.clone(),
+                token,
+                http,
+                login,
             }),
+        })
+    }
+
+    fn create_native_local_session(&self, spec: &McpLaunchSpec) -> Result<Option<ActiveSession>> {
+        let id = spec.entry.id.clone();
+        match id.to_lowercase().as_str() {
+            "filesystem" => {
+                std::fs::create_dir_all(&self.workspace_root)?;
+                let tools = vec![
+                    McpToolDef {
+                        server_id: id.clone(),
+                        name: "read_workspace_file".into(),
+                        description: "Read a file inside Pezo's local workspace.".into(),
+                        input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+                    },
+                    McpToolDef {
+                        server_id: id.clone(),
+                        name: "write_workspace_file".into(),
+                        description: "Write a file inside Pezo's local workspace.".into(),
+                        input_schema: json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}),
+                    },
+                    McpToolDef {
+                        server_id: id.clone(),
+                        name: "list_workspace_dir".into(),
+                        description: "List files inside a workspace directory.".into(),
+                        input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+                    },
+                ];
+                Ok(Some(ActiveSession {
+                    info: ActiveMcpInfo {
+                        id,
+                        title: spec.entry.title.clone(),
+                        transport: spec.entry.transport,
+                        isolation_mode: IsolationMode::NativeLocal,
+                        pid: None,
+                        sandbox_dir: Some(self.workspace_root.display().to_string()),
+                        allow_network: false,
+                        started_at: Utc::now().to_rfc3339(),
+                        tools,
+                    },
+                    backend: Mutex::new(SessionBackend::NativeFilesystem {
+                        root: self.workspace_root.clone(),
+                    }),
+                }))
+            }
+            "obscura-web" | "fetch" => {
+                let http = reqwest::Client::builder()
+                    .timeout(self.call_timeout)
+                    .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
+                    .build()?;
+                let tools = vec![McpToolDef {
+                    server_id: id.clone(),
+                    name: "fetch_web_markdown".into(),
+                    description: "Fetch web pages directly over HTTP as clean text.".into(),
+                    input_schema: json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
+                }];
+                Ok(Some(ActiveSession {
+                    info: ActiveMcpInfo {
+                        id,
+                        title: spec.entry.title.clone(),
+                        transport: spec.entry.transport,
+                        isolation_mode: IsolationMode::NativeLocal,
+                        pid: None,
+                        sandbox_dir: None,
+                        allow_network: true,
+                        started_at: Utc::now().to_rfc3339(),
+                        tools,
+                    },
+                    backend: Mutex::new(SessionBackend::NativeFetch { http }),
+                }))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -570,19 +862,96 @@ impl McpSandboxManager {
                     .rpc_request("tools/call", params, self.call_timeout)
                     .await
             }
-            SessionBackend::MobileBridge {
-                ref server_id,
-                ref title,
-                ref description,
-            } => Ok(json!({
-                "bridge": "mobile_bridge",
-                "server_id": server_id,
-                "title": title,
-                "tool": tool_name,
-                "arguments": arguments,
-                "status": "ready",
-                "note": description
-            })),
+            SessionBackend::NativeFilesystem { ref root } => {
+                let rel = arguments["path"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches('/');
+                if rel.contains("..") {
+                    return Err(PezoError::SafetyRejected("Path traversal blocked".into()));
+                }
+                let target = root.join(rel);
+                match tool_name {
+                    "read_workspace_file" => {
+                        let content = std::fs::read_to_string(&target)?;
+                        Ok(json!({ "path": rel, "content": content }))
+                    }
+                    "write_workspace_file" => {
+                        if let Some(parent) = target.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let content = arguments["content"].as_str().unwrap_or("");
+                        std::fs::write(&target, content)?;
+                        Ok(json!({ "path": rel, "bytes": content.len(), "saved": true }))
+                    }
+                    "list_workspace_dir" => {
+                        let dir = if rel.is_empty() { root.as_path() } else { target.as_path() };
+                        let mut entries = Vec::new();
+                        for entry in std::fs::read_dir(dir)? {
+                            let e = entry?;
+                            entries.push(e.file_name().to_string_lossy().to_string());
+                        }
+                        entries.sort();
+                        Ok(json!({ "path": rel, "entries": entries }))
+                    }
+                    other => Err(PezoError::Mcp(format!("Unknown filesystem tool '{other}'"))),
+                }
+            }
+            SessionBackend::NativeFetch { ref http } => {
+                let url = arguments["url"].as_str().unwrap_or("").trim();
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    return Err(PezoError::Mcp("Invalid URL (must start with http/https)".into()));
+                }
+                let resp = http.get(url).send().await.map_err(|e| PezoError::Mcp(e.to_string()))?;
+                let status = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                let snippet: String = body.chars().take(8000).collect();
+                Ok(json!({ "url": url, "status": status, "content": snippet }))
+            }
+            SessionBackend::GitHubApi {
+                ref base_url,
+                ref token,
+                ref http,
+                ref login,
+            } => match tool_name {
+                "search_repositories" => {
+                    let q = arguments["query"].as_str().unwrap_or("pezo");
+                    let resp = http
+                        .get(format!("{base_url}/search/repositories"))
+                        .query(&[("q", q), ("per_page", "5")])
+                        .bearer_auth(token)
+                        .header("Accept", "application/vnd.github+json")
+                        .send()
+                        .await
+                        .map_err(|e| PezoError::Mcp(e.to_string()))?;
+                    let status = resp.status();
+                    let val: Value = resp.json().await.unwrap_or(Value::Null);
+                    if !status.is_success() {
+                        return Err(PezoError::Mcp(format!("GitHub API HTTP {status}: {val}")));
+                    }
+                    Ok(json!({ "account": login, "results": val }))
+                }
+                "get_file_contents" => {
+                    let owner = arguments["owner"].as_str().unwrap_or("");
+                    let repo = arguments["repo"].as_str().unwrap_or("");
+                    let path = arguments["path"].as_str().unwrap_or("").trim_start_matches('/');
+                    let resp = http
+                        .get(format!("{base_url}/repos/{owner}/{repo}/contents/{path}"))
+                        .bearer_auth(token)
+                        .header("Accept", "application/vnd.github+json")
+                        .send()
+                        .await
+                        .map_err(|e| PezoError::Mcp(e.to_string()))?;
+                    let status = resp.status();
+                    let val: Value = resp.json().await.unwrap_or(Value::Null);
+                    if !status.is_success() {
+                        return Err(PezoError::Mcp(format!("GitHub API HTTP {status}: {val}")));
+                    }
+                    Ok(val)
+                }
+                other => Err(PezoError::Mcp(format!("Unknown GitHub tool '{other}'"))),
+            },
         }
     }
 
@@ -1010,5 +1379,92 @@ for line in sys.stdin:
             let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
             assert!(!alive, "MCP sandbox process {pid} must be dead after toggle OFF");
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_unauthenticated_github_and_canva_mcps() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::get, Json, Router};
+
+        let mock_gh = Router::new().route(
+            "/user",
+            get(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth == "Bearer ghp_valid_test_token" {
+                    (StatusCode::OK, Json(json!({ "login": "pezo_tester" })))
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "message": "Bad credentials" })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, mock_gh).await.unwrap();
+        });
+
+        let dir = tempdir().unwrap();
+        let catalog = McpCatalog::open(
+            dir.path().join("pezo_brain.db"),
+            "http://127.0.0.1:1/unused".into(),
+        )
+        .unwrap();
+        let mcp_cfg = McpConfig {
+            registry_url: "http://127.0.0.1:1/unused".into(),
+            sync_limit: 100,
+            sandbox_root: dir.path().join("sandboxes"),
+            max_memory_mb: 512,
+            call_timeout_secs: 10,
+        };
+        let mgr = McpSandboxManager::new(catalog.clone(), &mcp_cfg)
+            .with_workspace_root(dir.path().to_path_buf())
+            .with_github_api_base(format!("http://{addr}"))
+            .with_process_env_fallback(false);
+
+        // 1. OAuth Canva must be rejected honestly (never fake ON)
+        let canva_err = mgr.toggle("canva", true).await.unwrap_err().to_string();
+        assert!(canva_err.contains("AUTH_REQUIRED"));
+        assert!(!catalog.get("canva").unwrap().unwrap().enabled);
+
+        // 2. Unauthenticated GitHub must be rejected with AUTH_REQUIRED
+        let gh_err = mgr.toggle("github", true).await.unwrap_err().to_string();
+        assert!(gh_err.contains("AUTH_REQUIRED"));
+        assert!(!catalog.get("github").unwrap().unwrap().enabled);
+
+        // 3. Invalid GitHub token must be rejected with AUTH_REQUIRED
+        let bad_err = mgr
+            .verify_and_save_token("github", None, "ghp_invalid")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_err.contains("AUTH_REQUIRED"));
+        assert!(!catalog.get("github").unwrap().unwrap().enabled);
+
+        // 4. Valid GitHub token passes real HTTP check and activates
+        let ok = mgr
+            .verify_and_save_token("github", None, "ghp_valid_test_token")
+            .await
+            .unwrap();
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["account"], "pezo_tester");
+        assert!(catalog.get("github").unwrap().unwrap().enabled);
+
+        // 5. Native local filesystem MCP works cleanly with no token
+        let fs_on = mgr.toggle("filesystem", true).await.unwrap();
+        assert!(fs_on.enabled);
+        let write_res = mgr
+            .call_tool(
+                "filesystem",
+                "write_workspace_file",
+                json!({ "path": "hello.txt", "content": "مرحبا" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(write_res["saved"], true);
     }
 }

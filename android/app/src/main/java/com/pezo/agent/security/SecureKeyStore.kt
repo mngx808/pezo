@@ -34,6 +34,8 @@ class SecureKeyStore(private val context: Context) {
         const val KEY_VOICE_MODE = "PEZO_VOICE_INPUT_MODE"
         const val KEY_DICTATION_LANG = "PEZO_DICTATION_LANG"
         const val KEY_KEYS_REVISION = "PEZO_KEYS_REVISION"
+        const val KEY_APP_LANGUAGE = "PEZO_APP_LANGUAGE"
+        const val KEY_CUSTOM_PROVIDERS = "PEZO_CUSTOM_PROVIDERS_JSON"
 
         const val DEFAULT_BASE_URL = "http://127.0.0.1:7420"
         const val DEFAULT_VOICE = "ar-EG-SalmaNeural"
@@ -42,6 +44,7 @@ class SecureKeyStore(private val context: Context) {
         const val DEFAULT_THINKING = "medium"
         const val DEFAULT_VOICE_MODE = "live_dictation"
         const val DEFAULT_DICTATION_LANG = "ar-EG"
+        const val DEFAULT_APP_LANGUAGE = "ar"
 
         val API_KEY_NAMES = listOf(
             "OPENROUTER_API_KEY",
@@ -57,6 +60,10 @@ class SecureKeyStore(private val context: Context) {
             "CANVA_ACCESS_TOKEN",
             "TELEGRAM_BOT_TOKEN",
             "TELEGRAM_CHAT_ID",
+            "TAVILY_API_KEY",
+            "CONTEXT_DEV_API_KEY",
+            "BRAVE_API_KEY",
+            "SEARXNG_URL",
         )
 
         val LLM_KEY_NAMES = listOf(
@@ -283,7 +290,7 @@ class SecureKeyStore(private val context: Context) {
      */
     fun getMaskedKey(name: String): String? {
         val raw = getRawKey(name) ?: return null
-        if (name == "CUSTOM_BASE_URL" || name == "TELEGRAM_CHAT_ID") return raw
+        if (name == "CUSTOM_BASE_URL" || name == "TELEGRAM_CHAT_ID" || name == "SEARXNG_URL") return raw
         if (raw.length <= 8) return "••••••••"
         val prefixLen = when {
             raw.startsWith("sk-or-v1-") -> 9
@@ -298,11 +305,27 @@ class SecureKeyStore(private val context: Context) {
         return "$prefix••••••$suffix"
     }
 
+    fun getAppLanguage(): String =
+        readSecureString(KEY_APP_LANGUAGE)?.trim()?.lowercase()?.takeIf { it == "en" || it == "ar" }
+            ?: DEFAULT_APP_LANGUAGE
+
+    fun setAppLanguage(lang: String) {
+        val normalized = if (lang.trim().lowercase().startsWith("en")) "en" else "ar"
+        writeSecureString(KEY_APP_LANGUAGE, normalized)
+    }
+
+    fun getCustomProvidersJson(): String =
+        readSecureString(KEY_CUSTOM_PROVIDERS)?.trim().takeUnless { it.isNullOrEmpty() } ?: "[]"
+
+    fun saveCustomProvidersJson(json: String) {
+        writeSecureString(KEY_CUSTOM_PROVIDERS, json.trim().ifEmpty { "[]" })
+    }
+
     fun isConfigured(name: String): Boolean = !getRawKey(name).isNullOrBlank()
 
     fun configuredProviderCount(): Int =
         API_KEY_NAMES.count {
-            it != "CUSTOM_BASE_URL" && it != "TELEGRAM_CHAT_ID" && isConfigured(it)
+            it != "CUSTOM_BASE_URL" && it != "TELEGRAM_CHAT_ID" && it != "SEARXNG_URL" && isConfigured(it)
         }
 
     fun hasAnyLlmKey(): Boolean = LLM_KEY_NAMES.any { isConfigured(it) }

@@ -77,6 +77,12 @@ pub struct McpCatalogEntry {
     pub pinned: bool,
     /// Only the names of configured scoped env vars are returned over HTTP to prevent secret leaks.
     pub configured_env_keys: Vec<String>,
+    #[serde(default)]
+    pub auth_kind: String,
+    #[serde(default)]
+    pub auth_configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
     pub allow_network: bool,
     pub updated_at: String,
 }
@@ -1068,8 +1074,15 @@ fn row_to_launch_spec(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpLaunchSpec
     let mut configured_env_keys: Vec<String> = scoped_env.keys().cloned().collect();
     configured_env_keys.sort();
 
+    let id: String = row.get(0)?;
+    let auth_badge: String = row.get(12)?;
+    let website_url: Option<String> = row.get(14)?;
+    let (auth_kind, auth_configured) =
+        classify_mcp_auth(&id, &auth_badge, &required_env, &scoped_env);
+    let token_url = official_token_url(&id, website_url.as_deref());
+
     let entry = McpCatalogEntry {
-        id: row.get(0)?,
+        id,
         title: row.get(1)?,
         description: row.get(2)?,
         source: row.get(3)?,
@@ -1081,19 +1094,112 @@ fn row_to_launch_spec(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpLaunchSpec
         category: row.get(9)?,
         icon: row.get(10)?,
         accent_color: row.get(11)?,
-        auth_badge: row.get(12)?,
+        auth_badge,
         logo_url: row.get(21)?,
         version: row.get(13)?,
-        website_url: row.get(14)?,
+        website_url,
         repo_url: row.get(15)?,
         enabled: enabled_int != 0,
         pinned: pinned_int != 0,
         configured_env_keys,
+        auth_kind,
+        auth_configured,
+        token_url,
         allow_network: allow_net_int != 0,
         updated_at: row.get(20)?,
     };
 
     Ok(McpLaunchSpec { entry, scoped_env })
+}
+
+pub fn has_process_env_fallback(id: &str, key_name: &str) -> Option<String> {
+    let check = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(v) = check(key_name) {
+        return Some(v);
+    }
+    match id.to_lowercase().as_str() {
+        "github" => check("GITHUB_PERSONAL_ACCESS_TOKEN").or_else(|| check("GITHUB_TOKEN")),
+        "telegram" => check("TELEGRAM_BOT_TOKEN"),
+        "brave-search" => check("BRAVE_API_KEY"),
+        "tavily" => check("TAVILY_API_KEY"),
+        _ => None,
+    }
+}
+
+fn classify_mcp_auth(
+    id: &str,
+    auth_badge: &str,
+    required_env: &[McpEnvSpec],
+    scoped_env: &HashMap<String, String>,
+) -> (String, bool) {
+    let badge_lower = auth_badge.trim().to_lowercase();
+    if badge_lower.contains("oauth") {
+        let client_env = format!("PEZO_OAUTH_{}_CLIENT_ID", id.to_uppercase().replace('-', "_"));
+        let has_oauth = std::env::var(&client_env)
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+            || scoped_env.values().any(|v| !v.trim().is_empty());
+        if has_oauth {
+            return ("needs_token".into(), true);
+        }
+        return ("oauth_unconfigured".into(), false);
+    }
+
+    let needs_tok = badge_lower.contains("token")
+        || badge_lower.contains("key")
+        || !required_env.is_empty();
+    if needs_tok {
+        if required_env.is_empty() {
+            let configured = scoped_env.values().any(|v| !v.trim().is_empty())
+                || has_process_env_fallback(id, "").is_some();
+            return ("needs_token".into(), configured);
+        }
+        let reqs: Vec<&McpEnvSpec> = required_env.iter().filter(|e| e.is_required).collect();
+        let to_check: Vec<&McpEnvSpec> = if reqs.is_empty() {
+            required_env.iter().collect()
+        } else {
+            reqs
+        };
+        let all_present = to_check.iter().all(|spec| {
+            scoped_env
+                .get(&spec.name)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+                || has_process_env_fallback(id, &spec.name).is_some()
+        });
+        return ("needs_token".into(), all_present);
+    }
+
+    ("local_ready".into(), true)
+}
+
+fn official_token_url(id: &str, website_url: Option<&str>) -> Option<String> {
+    let url = match id.to_lowercase().as_str() {
+        "github" => "https://github.com/settings/tokens/new?scopes=repo,read:user",
+        "gitlab" => "https://gitlab.com/-/user_settings/personal_access_tokens",
+        "figma" => "https://www.figma.com/developers/api#access-tokens",
+        "notion" => "https://www.notion.so/profile/integrations",
+        "telegram" => "https://t.me/BotFather",
+        "brave-search" => "https://api-dashboard.search.brave.com/app/keys",
+        "slack" => "https://api.slack.com/apps",
+        "linear" => "https://linear.app/settings/api",
+        "sentry" => "https://sentry.io/settings/account/api/auth-tokens/",
+        "tavily" => "https://app.tavily.com/home",
+        "netlify" => "https://app.netlify.com/user/applications#personal-access-tokens",
+        _ => {
+            return website_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+    };
+    Some(url.to_string())
 }
 
 fn percent_encode_query_val(input: &str) -> String {

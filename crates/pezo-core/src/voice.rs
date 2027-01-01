@@ -20,11 +20,80 @@ const EDGE_SEC_MS_GEC_VERSION: &str = "2-143.0.3650.75";
 const EDGE_TOKEN_PREFIX: &str = "Copyright (C) Microsoft Corporation. All rights reserved.";
 const EDGE_WS_BASE: &str =
     "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
-const MAX_EDGE_CHUNK_CHARS: usize = 1600;
+const MAX_EDGE_CHUNK_CHARS: usize = 1200;
 
 pub const DEFAULT_AR_EG_FEMALE_VOICE: &str = "ar-EG-SalmaNeural";
-pub const DEFAULT_AR_EG_MALE_VOICE: &str = "ar-EG-ShakirNeural";
+pub const DEFAULT_AR_EG_MALE_VOICE: &str = "ar-EG-ShakerNeural";
+pub const DEFAULT_AR_SA_FEMALE_VOICE: &str = "ar-SA-ZariyahNeural";
+pub const DEFAULT_AR_SA_MALE_VOICE: &str = "ar-SA-HamedNeural";
 pub const DEFAULT_EN_US_FEMALE_VOICE: &str = "en-US-AriaNeural";
+pub const DEFAULT_EN_US_MALE_VOICE: &str = "en-US-GuyNeural";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeVoiceSpec {
+    pub id: String,
+    pub label_ar: String,
+    pub label_en: String,
+    pub locale: String,
+    pub gender: String,
+}
+
+pub fn supported_edge_voices() -> Vec<EdgeVoiceSpec> {
+    vec![
+        EdgeVoiceSpec {
+            id: DEFAULT_AR_EG_FEMALE_VOICE.into(),
+            label_ar: "سلمى (مصري)".into(),
+            label_en: "Salma (Egyptian Arabic)".into(),
+            locale: "ar-EG".into(),
+            gender: "female".into(),
+        },
+        EdgeVoiceSpec {
+            id: DEFAULT_AR_EG_MALE_VOICE.into(),
+            label_ar: "شاكر (مصري)".into(),
+            label_en: "Shaker (Egyptian Arabic)".into(),
+            locale: "ar-EG".into(),
+            gender: "male".into(),
+        },
+        EdgeVoiceSpec {
+            id: DEFAULT_AR_SA_FEMALE_VOICE.into(),
+            label_ar: "زارية (خليجي)".into(),
+            label_en: "Zariyah (Saudi Arabic)".into(),
+            locale: "ar-SA".into(),
+            gender: "female".into(),
+        },
+        EdgeVoiceSpec {
+            id: DEFAULT_AR_SA_MALE_VOICE.into(),
+            label_ar: "حامد (خليجي)".into(),
+            label_en: "Hamed (Saudi Arabic)".into(),
+            locale: "ar-SA".into(),
+            gender: "male".into(),
+        },
+        EdgeVoiceSpec {
+            id: DEFAULT_EN_US_FEMALE_VOICE.into(),
+            label_ar: "Aria (إنجليزي)".into(),
+            label_en: "Aria (English US)".into(),
+            locale: "en-US".into(),
+            gender: "female".into(),
+        },
+        EdgeVoiceSpec {
+            id: DEFAULT_EN_US_MALE_VOICE.into(),
+            label_ar: "Guy (إنجليزي)".into(),
+            label_en: "Guy (English US)".into(),
+            locale: "en-US".into(),
+            gender: "male".into(),
+        },
+    ]
+}
+
+/// Maps the requested display/config voice ID to Microsoft Edge TTS's real wire name.
+pub fn normalize_edge_wire_voice(voice: &str) -> String {
+    let trimmed = voice.trim();
+    if trimmed.eq_ignore_ascii_case("ar-eg-shakerneural") {
+        "ar-EG-ShakirNeural".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +167,7 @@ pub struct VoiceStatus {
     pub gemini_voice_configured: bool,
     pub groq_whisper_configured: bool,
     pub supported_default_voices: Vec<String>,
+    pub voices: Vec<EdgeVoiceSpec>,
 }
 
 /// Lightweight bilingual (Arabic + English) Voice Engine with zero local model bloat:
@@ -173,32 +243,26 @@ impl VoiceEngine {
     }
 
     pub fn status(&self) -> VoiceStatus {
+        let voices = supported_edge_voices();
         VoiceStatus {
             default_tts_voice: self.default_tts_voice.clone(),
             edge_neural_enabled: true,
             edge_token_scheme: EDGE_SEC_MS_GEC_VERSION.to_string(),
             gemini_voice_configured: self.resolve_gemini_key().is_some(),
             groq_whisper_configured: self.resolve_groq_key().is_some(),
-            supported_default_voices: vec![
-                DEFAULT_AR_EG_FEMALE_VOICE.to_string(),
-                DEFAULT_AR_EG_MALE_VOICE.to_string(),
-                DEFAULT_EN_US_FEMALE_VOICE.to_string(),
-                "en-US-GuyNeural".to_string(),
-            ],
+            supported_default_voices: voices.iter().map(|v| v.id.clone()).collect(),
+            voices,
         }
     }
 
     /// Synthesizes Arabic/English speech using Microsoft Edge Neural TTS (V2 DRM token)
-    /// with Markdown cleaning, automatic language voice selection, chunking, and Gemini TTS fallback.
+    /// with aggressive Markdown/path cleaning, automatic voice selection, seamless chunking,
+    /// ID3v2 header stripping between chunks, and Gemini TTS fallback.
     pub async fn synthesize(&self, req: &TtsRequest) -> Result<TtsResult> {
         let cleaned = clean_text_for_speech(&req.text);
-        let text = if cleaned.is_empty() {
-            req.text.trim().to_string()
-        } else {
-            cleaned
-        };
+        let text = cleaned.trim().to_string();
         if text.is_empty() {
-            return Err(PezoError::Voice("TTS text cannot be empty".into()));
+            return Err(PezoError::Voice("TTS text cannot be empty after sanitization".into()));
         }
 
         let has_arabic = text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
@@ -216,12 +280,25 @@ impl VoiceEngine {
         let chunks = split_speech_chunks(&text, MAX_EDGE_CHUNK_CHARS);
         let mut combined_audio = Vec::new();
         let mut edge_failure: Option<PezoError> = None;
-        for chunk in &chunks {
-            match self
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let mut chunk_res = self
                 .synthesize_edge_neural(chunk, &voice, &req.rate, &req.pitch)
-                .await
-            {
-                Ok(bytes) => combined_audio.extend_from_slice(&bytes),
+                .await;
+            if chunk_res.is_err() {
+                // One automatic retry per chunk on transient WebSocket drop
+                chunk_res = self
+                    .synthesize_edge_neural(chunk, &voice, &req.rate, &req.pitch)
+                    .await;
+            }
+            match chunk_res {
+                Ok(bytes) => {
+                    let slice = if idx > 0 {
+                        strip_leading_id3v2(&bytes)
+                    } else {
+                        bytes.as_slice()
+                    };
+                    combined_audio.extend_from_slice(slice);
+                }
                 Err(err) => {
                     edge_failure = Some(err);
                     break;
@@ -410,9 +487,10 @@ impl VoiceEngine {
             .await
             .map_err(|e| PezoError::Voice(format!("Edge TTS failed sending speech.config: {e}")))?;
 
-        let lang = voice_locale(voice);
+        let wire_voice = normalize_edge_wire_voice(voice);
+        let lang = voice_locale(&wire_voice);
         let escaped_text = xml_escape(text);
-        let escaped_voice = xml_escape(voice);
+        let escaped_voice = xml_escape(&wire_voice);
         let escaped_rate = xml_escape(normalize_signed_param(rate, "0%"));
         let escaped_pitch = xml_escape(normalize_signed_param(pitch, "0Hz"));
         let ssml_msg = format!(
@@ -735,7 +813,72 @@ pub fn generate_sec_ms_gec(unix_secs: u64) -> String {
     out
 }
 
-/// Strips fenced code blocks, `<pezo_tool>` tags, Markdown syntax, and raw URLs so TTS sounds natural.
+/// Strips leading ID3v2 metadata tag when concatenating subsequent MP3 chunks so playback is gapless.
+pub fn strip_leading_id3v2(bytes: &[u8]) -> &[u8] {
+    if bytes.len() >= 10 && &bytes[0..3] == b"ID3" {
+        let size = ((bytes[6] as usize & 0x7F) << 21)
+            | ((bytes[7] as usize & 0x7F) << 14)
+            | ((bytes[8] as usize & 0x7F) << 7)
+            | (bytes[9] as usize & 0x7F);
+        let total = 10 + size;
+        if total < bytes.len() {
+            return &bytes[total..];
+        }
+    }
+    bytes
+}
+
+fn is_raw_path_token(raw_word: &str) -> bool {
+    let trimmed = raw_word.trim_matches(|c: char| {
+        matches!(c, '`' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ',' | ';' | ':' | '!' | '?' | '،' | '؛' | '؟')
+    });
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("www.")
+    {
+        return true;
+    }
+    // Unix absolute paths (/home/..., /data/..., /usr/..., etc.)
+    if trimmed.starts_with('/') && trimmed.len() > 2 && trimmed[1..].contains('/') {
+        return true;
+    }
+    // Windows absolute paths (C:\... or D:\...)
+    if trimmed.len() >= 4
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/')
+    {
+        return true;
+    }
+    // Repo/relative paths (crates/..., android/..., src/..., docs/..., etc.)
+    const REPO_PREFIXES: &[&str] = &[
+        "crates/", "android/", "src/", "docs/", "registry/", ".github/", "app/", "target/", "./", "../",
+    ];
+    if REPO_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    // Any ASCII slash-separated path ending with a common code/config/binary extension
+    const FILE_EXTS: &[&str] = &[
+        ".rs", ".kt", ".xml", ".json", ".md", ".toml", ".py", ".js", ".ts", ".java",
+        ".gradle", ".kts", ".yml", ".yaml", ".so", ".apk", ".db", ".sh", ".txt", ".cfg",
+        ".env", ".lock", ".pem",
+    ];
+    if (trimmed.contains('/') || trimmed.contains('\\'))
+        && trimmed.is_ascii()
+        && FILE_EXTS.iter().any(|ext| lower.ends_with(ext))
+    {
+        return true;
+    }
+    false
+}
+
+/// Strips fenced code blocks, `<pezo_tool>` tags, Markdown syntax (`###`, `**`, `---`),
+/// raw URLs, and filesystem/repository paths (`/home/...`, `crates/...`) so TTS sounds natural.
 pub fn clean_text_for_speech(raw: &str) -> String {
     let mut s = raw.to_string();
 
@@ -760,9 +903,30 @@ pub fn clean_text_for_speech(raw: &str) -> String {
         }
     }
 
-    // Convert Markdown links [label](url) -> label
-    let mut linked = String::with_capacity(s.len());
-    let mut rest = s.as_str();
+    // Remove Markdown images ![alt](url) -> alt (if not path/url)
+    let mut no_imgs = String::with_capacity(s.len());
+    let mut r_img = s.as_str();
+    while let Some(pos) = r_img.find("![") {
+        no_imgs.push_str(&r_img[..pos]);
+        let after = &r_img[pos + 2..];
+        if let Some(rb) = after.find("](") {
+            let label = &after[..rb];
+            let after_mid = &after[rb + 2..];
+            if let Some(rp) = after_mid.find(')') {
+                if !is_raw_path_token(label) {
+                    no_imgs.push_str(label);
+                }
+                r_img = &after_mid[rp + 1..];
+                continue;
+            }
+        }
+        r_img = after;
+    }
+    no_imgs.push_str(r_img);
+
+    // Convert Markdown links [label](url) -> label (drop if label is itself a URL or path)
+    let mut linked = String::with_capacity(no_imgs.len());
+    let mut rest = no_imgs.as_str();
     while let Some(lb) = rest.find('[') {
         linked.push_str(&rest[..lb]);
         let after_lb = &rest[lb + 1..];
@@ -770,7 +934,9 @@ pub fn clean_text_for_speech(raw: &str) -> String {
             let label = &after_lb[..rb];
             let after_mid = &after_lb[rb + 2..];
             if let Some(rp) = after_mid.find(')') {
-                linked.push_str(label);
+                if !is_raw_path_token(label) {
+                    linked.push_str(label);
+                }
                 rest = &after_mid[rp + 1..];
                 continue;
             }
@@ -780,28 +946,36 @@ pub fn clean_text_for_speech(raw: &str) -> String {
     }
     linked.push_str(rest);
 
-    // Drop bare http(s) URLs and Markdown punctuation/decoration per line
+    // Drop bare URLs, filesystem paths, horizontal rules, and Markdown punctuation per line
     let mut out_lines = Vec::new();
     for line in linked.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("|---") || trimmed.chars().all(|c| c == '-' || c == '=' || c == '|') {
+        if trimmed.is_empty()
+            || trimmed.starts_with("|---")
+            || trimmed
+                .chars()
+                .all(|c| matches!(c, '-' | '=' | '|' | '*' | '_' | '#' | '~' | ' '))
+        {
             continue;
         }
         let cleaned_words: Vec<String> = trimmed
             .split_whitespace()
-            .filter(|w| !w.starts_with("http://") && !w.starts_with("https://"))
+            .filter(|w| !is_raw_path_token(w))
             .map(|w| {
                 w.replace('`', "")
                     .replace("**", "")
                     .replace("__", "")
+                    .replace("~~", "")
+                    .replace("---", "")
                     .replace(['*', '#', '~', '>', '|'], "")
             })
-            .filter(|w| !w.is_empty())
+            .map(|w| w.trim_matches(|c: char| c == '`' || c == '_').to_string())
+            .filter(|w| !w.is_empty() && !w.chars().all(|c| c == '-' || c == '='))
             .collect();
         if !cleaned_words.is_empty() {
             let joined = cleaned_words.join(" ");
             let stripped = joined
-                .trim_start_matches(['•', '-', '✦', '●'])
+                .trim_start_matches(['•', '-', '✦', '●', '—', '–'])
                 .trim();
             if !stripped.is_empty() {
                 out_lines.push(stripped.to_string());
@@ -809,7 +983,11 @@ pub fn clean_text_for_speech(raw: &str) -> String {
         }
     }
 
-    out_lines.join(". ").replace("..", ".").trim().to_string()
+    let mut result = out_lines.join(". ");
+    while result.contains("..") {
+        result = result.replace("..", ".");
+    }
+    result.replace(". .", ".").trim().to_string()
 }
 
 /// Splits long cleaned speech text into natural sentence-bounded chunks under `max_chars`.
@@ -1040,5 +1218,47 @@ mod tests {
         assert_eq!(stt.provider, VoiceProvider::GroqWhisper);
         assert!(stt.fallback_used);
         assert_eq!(stt.text, "شغّل Pezo على اللابتوب");
+    }
+
+    #[test]
+    fn supports_six_voices_and_strips_markdown_and_raw_paths() {
+        let cfg = PezoConfig::for_paths("t.db".into(), "s.json".into(), ".".into());
+        let engine = VoiceEngine::from_config(&cfg).unwrap();
+        let status = engine.status();
+        assert_eq!(status.voices.len(), 6);
+        for expected in [
+            "ar-EG-SalmaNeural",
+            "ar-EG-ShakerNeural",
+            "ar-SA-ZariyahNeural",
+            "ar-SA-HamedNeural",
+            "en-US-AriaNeural",
+            "en-US-GuyNeural",
+        ] {
+            assert!(
+                status.supported_default_voices.iter().any(|v| v == expected),
+                "missing voice {expected}"
+            );
+        }
+        assert_eq!(normalize_edge_wire_voice("ar-EG-ShakerNeural"), "ar-EG-ShakirNeural");
+        assert_eq!(normalize_edge_wire_voice("ar-EG-SalmaNeural"), "ar-EG-SalmaNeural");
+
+        let dirty = "### عنوان التجربة\n---\nتم تعديل **الملف** في `/home/antigravity/mngx808/pezo/crates/pezo-core/src/agent.rs` و crates/pezo-core/src/voice.rs بنجاح!\n```rust\nlet x = 1;\n```\n[الموقع](https://example.com) — ممتاز جداً.";
+        let clean = clean_text_for_speech(dirty);
+        assert!(clean.contains("عنوان التجربة"), "got: {clean}");
+        assert!(clean.contains("ممتاز جداً"), "got: {clean}");
+        assert!(clean.contains("الموقع"), "got: {clean}");
+        assert!(!clean.contains("###"), "got: {clean}");
+        assert!(!clean.contains("**"), "got: {clean}");
+        assert!(!clean.contains("---"), "got: {clean}");
+        assert!(!clean.contains("/home/"), "got: {clean}");
+        assert!(!clean.contains("agent.rs"), "got: {clean}");
+        assert!(!clean.contains("crates/"), "got: {clean}");
+        assert!(!clean.contains("voice.rs"), "got: {clean}");
+        assert!(!clean.contains("let x"), "got: {clean}");
+
+        // Verify ID3v2 stripping between concatenated MP3 chunks
+        let mut chunk_with_id3 = vec![b'I', b'D', b'3', 3, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4];
+        chunk_with_id3.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        assert_eq!(strip_leading_id3v2(&chunk_with_id3), &[0xFF, 0xFB, 0x90, 0x00]);
     }
 }

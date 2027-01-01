@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 class TerminalActivity : AppCompatActivity() {
 
     companion object {
+        const val EXTRA_INITIAL_TAB = "extra_initial_tab"
         const val TAB_LOCAL = 0
         const val TAB_SSH = 1
         const val TAB_CLI = 2
@@ -54,10 +55,10 @@ class TerminalActivity : AppCompatActivity() {
             }.onSuccess { pem ->
                 if (!pem.isNullOrBlank()) {
                     pendingKeyInputTarget?.setText(pem)
-                    Toast.makeText(this, "Private key loaded (${pem.length} chars)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "تم تحميل المفتاح الخاص (${pem.length} حرف)", Toast.LENGTH_SHORT).show()
                 }
             }.onFailure { err ->
-                Toast.makeText(this, "Key read failed: ${err.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "فشل قراءة المفتاح: ${err.message}", Toast.LENGTH_LONG).show()
             }
         }
 
@@ -83,7 +84,7 @@ class TerminalActivity : AppCompatActivity() {
             }
         }
         binding.btnTermClear.setOnClickListener {
-            binding.tvTermOutput.text = "$ Cleared.\n"
+            binding.tvTermOutput.text = "$ تم المسح.\n"
         }
         binding.btnTermSwitchLocal.setOnClickListener {
             activeSshServerId = null
@@ -92,7 +93,8 @@ class TerminalActivity : AppCompatActivity() {
         }
         binding.btnAddSshServer.setOnClickListener { showAddSshDialog() }
 
-        selectTab(TAB_LOCAL)
+        val initialTab = intent.getIntExtra(EXTRA_INITIAL_TAB, TAB_LOCAL)
+        selectTab(initialTab)
         updateTargetBanner()
         refreshAll()
     }
@@ -325,14 +327,14 @@ class TerminalActivity : AppCompatActivity() {
         val maxAct = snapshot?.maxActiveCli ?: 1
         val curAct = snapshot?.activeCount ?: 0
         binding.tvThermalGuardStatus.text =
-            "Thermal Guard: Active $curAct / $maxAct max • Idle auto-stop: ${idleMins}m • glibc-min-arm64 ready"
+            "الحماية الحرارية: نشط $curAct / $maxAct كحد أقصى • إيقاف تلقائي بعد ${idleMins}د خمول • تحقق SHA-256"
 
         val container = binding.llCliTools
         container.removeAllViews()
         val tools = snapshot?.tools.orEmpty()
         if (tools.isEmpty()) {
             container.addView(TextView(this).apply {
-                text = "Core offline — CLI tools will appear when pezo-core is ready."
+                text = "نواة بيزو غير متصلة حالياً — ستظهر أدوات OpenCode و agy عند الاتصال."
                 setTextColor(0xFF9CA3B8.toInt())
                 textSize = 13f
             })
@@ -355,9 +357,9 @@ class TerminalActivity : AppCompatActivity() {
             ).apply { bottomMargin = (10 * dp).toInt() }
         }
         val stateBadge = when {
-            tool.running -> "● RUNNING (Model Picker active)"
-            tool.installed -> "○ INSTALLED"
-            else -> "○ NOT INSTALLED"
+            tool.running -> "● يعمل الآن${tool.pid?.takeIf { it > 0 }?.let { " • PID $it" }.orEmpty()}"
+            tool.installed -> "○ مثبّت وجاهز"
+            else -> "○ غير مثبّت"
         }
         card.addView(TextView(this).apply {
             text = "${tool.displayName}  —  $stateBadge"
@@ -366,10 +368,25 @@ class TerminalActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         card.addView(TextView(this).apply {
-            text = "${tool.description}\nModel: ${tool.defaultModel} • Port: ${tool.defaultPort}"
+            text = "${tool.description}\nالموديل: ${tool.defaultModel} • المنفذ: ${tool.defaultPort}"
             setTextColor(0xFF9CA3B8.toInt())
             textSize = 11.5f
         })
+
+        // Honest error banner whenever download / SHA-256 / spawn failed!
+        if (!tool.lastError.isNullOrBlank()) {
+            card.addView(TextView(this).apply {
+                text = "⚠ آخر خطأ: ${tool.lastError}"
+                setTextColor(0xFFFCA5A5.toInt())
+                setBackgroundColor(0x33EF4444)
+                setPadding((8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt())
+                textSize = 11.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (6 * dp).toInt() }
+            })
+        }
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -382,13 +399,13 @@ class TerminalActivity : AppCompatActivity() {
 
         if (!tool.installed) {
             row.addView(MaterialButton(this).apply {
-                text = "Install"
+                text = "تثبيت (مع تحقق SHA-256)"
                 textSize = 11.5f
                 setOnClickListener { showInstallCliDialog(tool) }
             })
         } else {
             row.addView(MaterialButton(this).apply {
-                text = if (tool.running) "Stop" else "Start"
+                text = if (tool.running) "إيقاف" else "تشغيل"
                 textSize = 11.5f
                 setOnClickListener {
                     lifecycleScope.launch {
@@ -400,18 +417,22 @@ class TerminalActivity : AppCompatActivity() {
                         result.onSuccess {
                             Toast.makeText(
                                 this@TerminalActivity,
-                                if (tool.running) "Stopped ${tool.displayName}" else "Started ${tool.displayName}",
+                                if (tool.running) "تم إيقاف ${tool.displayName}" else "تم تشغيل ${tool.displayName}",
                                 Toast.LENGTH_SHORT,
                             ).show()
                             refreshAll()
                         }.onFailure { err ->
-                            Toast.makeText(this@TerminalActivity, "Action failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            binding.tvCliInstallStatus.visibility = View.VISIBLE
+                            binding.tvCliInstallStatus.setTextColor(0xFFF87171.toInt())
+                            binding.tvCliInstallStatus.text = "⚠ فشل تشغيل ${tool.displayName}: ${err.message}"
+                            Toast.makeText(this@TerminalActivity, "فشل الإجراء: ${err.message}", Toast.LENGTH_LONG).show()
+                            refreshAll()
                         }
                     }
                 }
             })
             row.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                text = "Uninstall"
+                text = "إزالة"
                 textSize = 11.5f
                 setTextColor(0xFFF87171.toInt())
                 layoutParams = LinearLayout.LayoutParams(
@@ -421,7 +442,10 @@ class TerminalActivity : AppCompatActivity() {
                 setOnClickListener {
                     lifecycleScope.launch {
                         runCatching { app.api.uninstallCliTool(tool.id) }
-                            .onSuccess { refreshAll() }
+                            .onSuccess {
+                                Toast.makeText(this@TerminalActivity, "تمت إزالة ${tool.displayName}", Toast.LENGTH_SHORT).show()
+                                refreshAll()
+                            }
                     }
                 }
             })
@@ -437,13 +461,17 @@ class TerminalActivity : AppCompatActivity() {
             setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (6 * dp).toInt())
         }
         val etUrl = EditText(this).apply {
-            hint = "Binary URL (optional — leave blank for managed bridge)"
+            hint = "رابط التحميل المباشر (اختياري)"
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(0xFFF8FAFC.toInt())
             setHintTextColor(0xFF9CA3B8.toInt())
             isSingleLine = true
         }
         val etSha = EditText(this).apply {
-            hint = "Expected SHA-256 checksum (optional)"
+            hint = "بصمة SHA-256 المتوقعة للتحقق (اختياري)"
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(0xFFF8FAFC.toInt())
             setHintTextColor(0xFF9CA3B8.toInt())
             isSingleLine = true
@@ -452,9 +480,13 @@ class TerminalActivity : AppCompatActivity() {
         box.addView(etSha)
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Install ${tool.displayName}")
+            .setTitle("تثبيت ${tool.displayName}")
             .setView(box)
-            .setPositiveButton("Install") { _, _ ->
+            .setPositiveButton("تثبيت") { _, _ ->
+                binding.pbCliInstallProgress.visibility = View.VISIBLE
+                binding.tvCliInstallStatus.visibility = View.VISIBLE
+                binding.tvCliInstallStatus.setTextColor(0xFFF5B841.toInt())
+                binding.tvCliInstallStatus.text = "جارٍ تحميل ${tool.displayName} والتحقق من SHA-256…"
                 lifecycleScope.launch {
                     runCatching {
                         app.api.installCliTool(
@@ -462,15 +494,26 @@ class TerminalActivity : AppCompatActivity() {
                             url = etUrl.text.toString().trim().ifBlank { null },
                             sha256 = etSha.text.toString().trim().ifBlank { null },
                         )
-                    }.onSuccess {
-                        Toast.makeText(this@TerminalActivity, "${tool.displayName} installed", Toast.LENGTH_SHORT).show()
+                    }.onSuccess { resp ->
+                        binding.pbCliInstallProgress.visibility = View.GONE
+                        val sha = runCatching {
+                            org.json.JSONObject(resp).optString("sha256").take(16)
+                        }.getOrDefault("")
+                        binding.tvCliInstallStatus.setTextColor(0xFF34D399.toInt())
+                        binding.tvCliInstallStatus.text =
+                            "✓ تم تثبيت ${tool.displayName} بنجاح${if (sha.isNotBlank()) " • SHA-256: $sha…" else ""}"
+                        Toast.makeText(this@TerminalActivity, "تم تثبيت ${tool.displayName}", Toast.LENGTH_SHORT).show()
                         refreshAll()
                     }.onFailure { err ->
-                        Toast.makeText(this@TerminalActivity, "Install failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        binding.pbCliInstallProgress.visibility = View.GONE
+                        binding.tvCliInstallStatus.setTextColor(0xFFF87171.toInt())
+                        binding.tvCliInstallStatus.text = "⚠ فشل تثبيت ${tool.displayName}: ${err.message}"
+                        Toast.makeText(this@TerminalActivity, "فشل التثبيت: ${err.message}", Toast.LENGTH_LONG).show()
+                        refreshAll()
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("إلغاء", null)
             .show()
     }
 }

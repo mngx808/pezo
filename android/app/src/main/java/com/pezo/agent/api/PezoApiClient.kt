@@ -459,6 +459,12 @@ class PezoApiClient(
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val reqEnvArr = o.optJSONArray("required_env")
+                val firstEnvName = if (reqEnvArr != null && reqEnvArr.length() > 0) {
+                    reqEnvArr.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
                 items.add(
                     McpServerItem(
                         id = o.getString("id"),
@@ -473,6 +479,10 @@ class PezoApiClient(
                         enabled = o.optBoolean("enabled", false),
                         pinned = o.optBoolean("pinned", false),
                         source = o.optString("source", "curated"),
+                        authKind = o.optString("auth_kind", ""),
+                        authConfigured = o.optBoolean("auth_configured", false),
+                        tokenUrl = o.optString("token_url").takeIf { it.isNotBlank() && it != "null" },
+                        requiredEnvName = firstEnvName,
                     ),
                 )
             }
@@ -785,6 +795,8 @@ class PezoApiClient(
         fontScale: Float? = null,
         density: String? = null,
         showModeBar: Boolean? = null,
+        defaultVoice: String? = null,
+        language: String? = null,
         reset: Boolean = false,
     ): UiConfigItem = withContext(Dispatchers.IO) {
         val body = JSONObject().put("reset", reset)
@@ -792,7 +804,123 @@ class PezoApiClient(
         if (fontScale != null) body.put("font_scale", fontScale.toDouble())
         if (density != null) body.put("density", density)
         if (showModeBar != null) body.put("show_mode_bar", showModeBar)
+        if (!defaultVoice.isNullOrBlank()) body.put("default_voice", defaultVoice.trim())
+        if (!language.isNullOrBlank()) body.put("language", language.trim())
         parseUiConfig(JSONObject(requestJson("POST", "/app/ui-config", body.toString())))
+    }
+
+    suspend fun verifyMcpToken(id: String, token: String, envKey: String? = null): McpVerifyTokenResult =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("token", token.trim())
+            if (!envKey.isNullOrBlank()) body.put("env_key", envKey.trim())
+            val raw = requestJson("POST", "/mcp/${enc(id)}/verify-token", body.toString())
+            val o = JSONObject(raw)
+            McpVerifyTokenResult(
+                ok = o.optBoolean("ok", false),
+                id = o.optString("id", id),
+                account = o.optString("account").takeIf { it.isNotBlank() && it != "null" },
+                enabled = o.optBoolean("enabled", false),
+                activeToolCount = o.optInt("active_tool_count", 0),
+            )
+        }
+
+    suspend fun listCustomProviders(): List<CustomProviderItem> = withContext(Dispatchers.IO) {
+        val raw = requestJson("GET", "/config/custom-providers", null)
+        val arr = JSONObject(raw).optJSONArray("providers") ?: return@withContext emptyList()
+        val out = ArrayList<CustomProviderItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            out.add(parseCustomProvider(arr.getJSONObject(i)))
+        }
+        out
+    }
+
+    suspend fun saveCustomProvider(item: CustomProviderItem): CustomProviderItem =
+        withContext(Dispatchers.IO) {
+            val modelsArr = JSONArray()
+            item.modelIds.forEach { if (it.isNotBlank()) modelsArr.put(it.trim()) }
+            val body = JSONObject()
+                .put("id", item.id)
+                .put("label", item.label)
+                .put("base_url", item.baseUrl)
+                .put("api_key", item.apiKey)
+                .put("model_ids", modelsArr)
+                .put("enabled", item.enabled)
+            val o = JSONObject(requestJson("POST", "/config/custom-providers", body.toString()))
+                .optJSONObject("provider") ?: body
+            parseCustomProvider(o)
+        }
+
+    suspend fun deleteCustomProvider(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("DELETE", "/config/custom-providers/${enc(id)}", null))
+            .optBoolean("deleted", false)
+    }
+
+    suspend fun testCustomProvider(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String? = null,
+    ): CustomProviderTestResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("base_url", baseUrl.trim())
+            .put("api_key", apiKey.trim())
+        if (!modelId.isNullOrBlank()) body.put("model_id", modelId.trim())
+        val o = JSONObject(requestJson("POST", "/config/custom-providers/test", body.toString()))
+        val disc = ArrayList<String>()
+        o.optJSONArray("discovered_models")?.let { arr ->
+            for (i in 0 until arr.length()) disc.add(arr.getString(i))
+        }
+        CustomProviderTestResult(
+            ok = o.optBoolean("ok", false),
+            latencyMs = o.optLong("latency_ms", 0L),
+            message = o.optString("message", ""),
+            discoveredModels = disc,
+        )
+    }
+
+    suspend fun webSearch(query: String, maxResults: Int = 5): WebSearchResponse =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("query", query.trim())
+                .put("max_results", maxResults)
+                .toString()
+            val o = JSONObject(requestJson("POST", "/web/search", body))
+            val items = ArrayList<WebSearchItem>()
+            o.optJSONArray("results")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val r = arr.getJSONObject(i)
+                    items.add(
+                        WebSearchItem(
+                            title = r.optString("title", ""),
+                            url = r.optString("url", ""),
+                            snippet = r.optString("snippet", ""),
+                            source = r.optString("source", ""),
+                        ),
+                    )
+                }
+            }
+            WebSearchResponse(
+                query = o.optString("query", query),
+                tierUsed = o.optString("tier_used", ""),
+                providerUsed = o.optString("provider_used", ""),
+                results = items,
+            )
+        }
+
+    private fun parseCustomProvider(o: JSONObject): CustomProviderItem {
+        val models = ArrayList<String>()
+        o.optJSONArray("model_ids")?.let { arr ->
+            for (i in 0 until arr.length()) models.add(arr.getString(i))
+        }
+        return CustomProviderItem(
+            id = o.optString("id", ""),
+            label = o.optString("label", ""),
+            baseUrl = o.optString("base_url", ""),
+            apiKey = "",
+            apiKeyPreview = o.optString("api_key_preview", ""),
+            hasApiKey = o.optBoolean("has_api_key", false),
+            modelIds = models,
+            enabled = o.optBoolean("enabled", true),
+        )
     }
 
     suspend fun listStm(status: String? = "pending"): StmSnapshot = withContext(Dispatchers.IO) {
@@ -962,6 +1090,7 @@ class PezoApiClient(
                         running = o.optBoolean("running", false),
                         pid = if (o.has("pid") && !o.isNull("pid")) o.optInt("pid") else null,
                         remoteSshServerId = o.optString("remote_ssh_server_id").takeIf { it.isNotBlank() && it != "null" },
+                        lastError = o.optString("last_error").takeIf { it.isNotBlank() && it != "null" },
                     ),
                 )
             }
@@ -1060,6 +1189,7 @@ class PezoApiClient(
         speechRate = o.optDouble("speech_rate", 1.0).toFloat(),
         stmCapacityThreshold = o.optInt("stm_capacity_threshold", 12),
         revision = o.optLong("revision", 1L),
+        language = o.optString("language", "ar"),
     )
 
     private fun parseConsolidationReport(o: JSONObject): ConsolidationReportItem = ConsolidationReportItem(

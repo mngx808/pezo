@@ -70,7 +70,7 @@
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:background="@android:color/transparent"
-                android:hint="Search famous &amp; 1,050+ MCPs (GitHub, Canva, Drive…)"
+                android:hint="ابحث في أكثر من 1,050 أداة MCP (GitHub، Canva، Drive…)"
                 android:inputType="text"
                 android:singleLine="true"
                 android:textColor="@color/pezo_text_primary"
@@ -84,7 +84,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Famous MCPs first • 1,050+ searchable right inside Pezo"
+            android:text="الأدوات الأشهر أولاً • بحث فوري داخل بيزو"
             android:textColor="@color/pezo_text_secondary"
             android:textSize="12sp" />
     </LinearLayout>

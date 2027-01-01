@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +30,7 @@ import com.pezo.agent.R
 import com.pezo.agent.api.ChatAttachmentPayload
 import com.pezo.agent.api.ChatSessionItem
 import com.pezo.agent.api.ConsolidationReportItem
+import com.pezo.agent.api.CustomProviderItem
 import com.pezo.agent.api.McpServerItem
 import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
@@ -37,6 +39,8 @@ import com.pezo.agent.api.UiNavigationActionItem
 import com.pezo.agent.databinding.ActivityMainBinding
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.voice.AndroidSpeechTranscriber
+import com.pezo.agent.voice.PezoVoiceCatalog
+import com.pezo.agent.voice.TtsPhase
 import com.pezo.agent.voice.VoiceController
 import com.pezo.agent.worker.PezoCheckpointWorker
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +49,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
@@ -127,11 +133,15 @@ class MainActivity : AppCompatActivity() {
             binding.drawerPanel,
         )
 
-        voiceController = VoiceController(this).apply {
-            onPlaybackChanged = { msgId, playing ->
-                adapter.setPlayingMessageId(if (playing) msgId else null)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        voiceController = app.voiceController
+        voiceController.onPlaybackChanged = { msgId, playing ->
+            if (::adapter.isInitialized) {
+                val loading = voiceController.playbackState.value.phase == com.pezo.agent.voice.TtsPhase.LOADING
+                adapter.setTtsState(if (playing || loading) msgId else null, loading = loading)
             }
         }
+
         speechTranscriber = AndroidSpeechTranscriber(
             context = this,
             mode = AndroidSpeechTranscriber.Mode.DICTATION,
@@ -146,6 +156,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupChatList()
+        setupAudioPlayerBar()
         setupClickListeners()
         applyModeUi(currentMode)
         renderDrawerModePills()
@@ -204,7 +215,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         stopRecordingJobs()
         speechTranscriber.cancelTranscriptionSession()
-        voiceController.release()
+        voiceController.onPlaybackChanged = null
         startupSyncJob?.cancel()
         super.onDestroy()
     }
@@ -226,6 +237,7 @@ class MainActivity : AppCompatActivity() {
             if (keys.isNotEmpty()) {
                 runCatching { app.api.syncKeysToCore(keys) }
             }
+            syncCustomProvidersToCore()
             restoreSessionMessagesIfNeeded()
             refreshHealthAndActiveMcps()
             refreshDrawerSessions()
@@ -238,8 +250,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWelcomeOrRestoreSession() {
         appendAgentMessage(
-            text = "أهلاً! أنا Pezo v0.7.\n• عندي وصول مفتوح لكود البرنامج عشان أفهمه وأطوره تلقائياً، وتقدر تراجع أي تعديل أو تعمله Rollback من تبويب Self-Dev.\n• اضغط مطولاً على الميكروفون للتبديل بين الإملاء المباشر المجاني (Live Dictation) وتسجيل المقاطع (Voice Clip).\n• اضغط على الموديل أسفل الشاشة لتشغيل النبضة الحية (Live Pulse) واكتشاف الموديلات الشغالة في مفاتيحك.",
-            modelMeta = "Pezo Core v0.7 • Ready",
+            text = "أهلاً بك! أنا بيزو (Pezo v0.8 — المرحلة الأولى).\n• أستطيع البحث الحي في الإنترنت عبر `web_search` وتصفح النتائج داخل متصفح بيزو المشترك.\n• مشغّل صوت محسّن بـ 6 أصوات Edge Neural وشريط تقديم وتحكم بالسرعة مع التشغيل في الخلفية.\n• اضغط مطولاً على الميكروفون للتبديل بين الإملاء المباشر والتسجيل الصوتي، أو افتح أدوات CLI (OpenCode / agy) مباشرة من القائمة أو الشريط العلوي.",
+            modelMeta = "Pezo Core v0.8 • جاهز",
             mode = currentMode,
         )
         lifecycleScope.launch {
@@ -424,6 +436,19 @@ class MainActivity : AppCompatActivity() {
             startActivity(
                 Intent(this, NeuralBrainActivity::class.java)
                     .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SELF_DEV),
+            )
+        }
+        binding.navCliManager.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(
+                Intent(this, TerminalActivity::class.java)
+                    .putExtra(TerminalActivity.EXTRA_INITIAL_TAB, TerminalActivity.TAB_CLI),
+            )
+        }
+        binding.btnQuickCliManager.setOnClickListener {
+            startActivity(
+                Intent(this, TerminalActivity::class.java)
+                    .putExtra(TerminalActivity.EXTRA_INITIAL_TAB, TerminalActivity.TAB_CLI),
             )
         }
         binding.navTerminal.setOnClickListener {
@@ -1135,10 +1160,17 @@ class MainActivity : AppCompatActivity() {
         }
         binding.activeMcpStripScroll.visibility = View.VISIBLE
         for (srv in servers) {
+            val honesty = McpAuthDialogHelper.classify(srv)
             val chip = Chip(this).apply {
                 text = srv.title
                 isCheckable = true
-                isChecked = srv.enabled
+                if (honesty == McpAuthDialogHelper.HonestyState.OAUTH_UNCONFIGURED) {
+                    isChecked = false
+                    isEnabled = false
+                    alpha = 0.5f
+                } else {
+                    isChecked = srv.enabled
+                }
                 chipBackgroundColor = ColorStateList.valueOf(
                     if (srv.enabled) 0xFF221C44.toInt() else 0xFF151824.toInt(),
                 )
@@ -1146,13 +1178,21 @@ class MainActivity : AppCompatActivity() {
                 chipStrokeColor = ColorStateList.valueOf(McpIconResolver.parseAccentColor(srv.accentColor))
                 chipStrokeWidth = resources.displayMetrics.density * 1f
                 setOnCheckedChangeListener { btn, checked ->
+                    if (checked && honesty == McpAuthDialogHelper.HonestyState.NEEDS_TOKEN) {
+                        btn.setOnCheckedChangeListener(null)
+                        btn.isChecked = false
+                        McpAuthDialogHelper.showTokenSetupDialog(this@MainActivity, lifecycleScope, srv) {
+                            refreshHealthAndActiveMcps()
+                        }
+                        return@setOnCheckedChangeListener
+                    }
                     btn.isEnabled = false
                     lifecycleScope.launch {
                         runCatching { app.api.toggleMcp(srv.id, checked) }
                             .onSuccess { res ->
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "${srv.title}: ${if (res.enabled) "ON" else "OFF"}",
+                                    "${srv.title}: ${if (res.enabled) "● متصل" else "متوقف"}",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                                 refreshHealthAndActiveMcps()
@@ -1162,7 +1202,7 @@ class MainActivity : AppCompatActivity() {
                                 btn.isChecked = !checked
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "Toggle failed: ${err.message}",
+                                    "تعذر التفعيل: ${err.message}",
                                     Toast.LENGTH_LONG,
                                 ).show()
                             }
@@ -1185,7 +1225,7 @@ class MainActivity : AppCompatActivity() {
 
         // Animate Pezo into Thinking expression while awaiting reply!
         binding.ivTopPezoAvatar.setImageResource(PezoMode.PLAN.avatarRes)
-        binding.tvActiveModeBadge.text = "Thinking…"
+        binding.tvActiveModeBadge.text = "يفكّر بيزو…"
 
         val provider = app.keyStore.getSelectedProvider()
         val model = app.keyStore.getSelectedModel()
@@ -1628,13 +1668,129 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun setupAudioPlayerBar() {
+        binding.btnAudioPlayPause.setOnClickListener {
+            voiceController.togglePauseResume()
+        }
+        binding.btnAudioStop.setOnClickListener {
+            voiceController.stopPlayback()
+        }
+        binding.btnAudioVoicePicker.setOnClickListener {
+            showVoicePickerDialog()
+        }
+        val speeds = listOf(0.85f, 1.0f, 1.25f, 1.5f)
+        binding.btnAudioSpeed.setOnClickListener {
+            val cur = voiceController.playbackState.value.speed
+            val idx = speeds.indexOfFirst { kotlin.math.abs(it - cur) < 0.05f }
+            val next = speeds[(idx + 1) % speeds.size]
+            voiceController.setPlaybackSpeed(next)
+        }
+        binding.seekAudioProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) voiceController.seekTo(progress)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        lifecycleScope.launch {
+            voiceController.playbackState.collect { st ->
+                when (st.phase) {
+                    TtsPhase.IDLE -> {
+                        binding.audioPlayerBar.visibility = View.GONE
+                        adapter.setTtsState(null, loading = false)
+                    }
+                    TtsPhase.LOADING -> {
+                        binding.audioPlayerBar.visibility = View.VISIBLE
+                        binding.pbAudioBarLoading.visibility = View.VISIBLE
+                        binding.btnAudioPlayPause.visibility = View.GONE
+                        binding.tvAudioNowPlaying.text = getString(R.string.audio_loading)
+                        binding.btnAudioVoicePicker.text = PezoVoiceCatalog.labelFor(st.voiceId, LocaleHelper.isArabic(this@MainActivity)).substringBefore(" ")
+                        binding.seekAudioProgress.isEnabled = false
+                        binding.tvAudioElapsed.text = "0:00"
+                        binding.tvAudioDuration.text = "0:00"
+                        adapter.setTtsState(st.messageId, loading = true)
+                    }
+                    TtsPhase.PLAYING, TtsPhase.PAUSED -> {
+                        val playing = st.phase == TtsPhase.PLAYING
+                        binding.audioPlayerBar.visibility = View.VISIBLE
+                        binding.pbAudioBarLoading.visibility = View.GONE
+                        binding.btnAudioPlayPause.visibility = View.VISIBLE
+                        binding.btnAudioPlayPause.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+                        binding.tvAudioNowPlaying.text = st.title.ifBlank { "رد بيزو الصوتي" }
+                        binding.btnAudioVoicePicker.text = PezoVoiceCatalog.labelFor(st.voiceId, LocaleHelper.isArabic(this@MainActivity)).substringBefore(" ")
+                        binding.btnAudioSpeed.text = String.format(Locale.US, "%.2gx", st.speed)
+                        binding.tvAudioElapsed.text = VoiceController.formatDuration(st.positionMs)
+                        binding.tvAudioDuration.text = VoiceController.formatDuration(st.durationMs)
+                        val maxDur = st.durationMs.coerceAtLeast(1)
+                        binding.seekAudioProgress.max = maxDur
+                        binding.seekAudioProgress.progress = st.positionMs.coerceIn(0, maxDur)
+                        binding.seekAudioProgress.isEnabled = st.durationMs > 0
+                        adapter.setTtsState(st.messageId, loading = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showVoicePickerDialog() {
+        val isAr = LocaleHelper.isArabic(this)
+        val voices = PezoVoiceCatalog.VOICES
+        val labels = voices.map { if (isAr) it.labelAr else it.labelEn }.toTypedArray()
+        val current = app.keyStore.getDefaultVoice()
+        val checkedIdx = voices.indexOfFirst { it.id.equals(current, ignoreCase = true) }.coerceAtLeast(0)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.voice_picker_title))
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = voices[which]
+                app.keyStore.setDefaultVoice(chosen.id)
+                binding.btnAudioVoicePicker.text = (if (isAr) chosen.labelAr else chosen.labelEn).substringBefore(" ")
+                lifecycleScope.launch {
+                    runCatching { app.api.updateUiConfig(defaultVoice = chosen.id) }
+                }
+                Toast.makeText(this, "تم اختيار الصوت: ${if (isAr) chosen.labelAr else chosen.labelEn}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private suspend fun syncCustomProvidersToCore() {
+        runCatching {
+            val raw = app.keyStore.getCustomProvidersJson()
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val models = ArrayList<String>()
+                o.optJSONArray("model_ids")?.let { ma ->
+                    for (j in 0 until ma.length()) models.add(ma.optString(j))
+                }
+                val item = CustomProviderItem(
+                    id = o.optString("id", ""),
+                    label = o.optString("label", ""),
+                    baseUrl = o.optString("base_url", ""),
+                    apiKey = o.optString("api_key", ""),
+                    modelIds = models,
+                    enabled = o.optBoolean("enabled", true),
+                )
+                if (item.label.isNotBlank() && item.baseUrl.isNotBlank()) {
+                    runCatching { app.api.saveCustomProvider(item) }
+                }
+            }
+        }
+    }
+
     private fun speakReply(msg: ChatMessageItem) {
-        if (voiceController.playingMessageId == msg.id) {
+        val st = voiceController.playbackState.value
+        if (voiceController.playingMessageId == msg.id && st.phase != TtsPhase.IDLE) {
             voiceController.stopPlayback()
             return
         }
+        val voice = app.keyStore.getDefaultVoice()
+        val title = VoiceController.cleanForSpeech(msg.text).take(40)
+        voiceController.markLoading(msg.id, title, voice)
         lifecycleScope.launch {
-            val voice = app.keyStore.getDefaultVoice()
             runCatching { app.api.synthesizeSpeech(msg.text, voice) }
                 .onSuccess { audio ->
                     voiceController.playAudioBytes(
@@ -1642,10 +1798,12 @@ class MainActivity : AppCompatActivity() {
                         bytes = audio.bytes,
                         contentType = audio.contentType,
                         fallbackText = msg.text,
+                        voiceId = voice,
+                        title = title,
                     )
                 }
                 .onFailure {
-                    voiceController.speakOfflineFallback(msg.id, msg.text)
+                    voiceController.speakOfflineFallback(msg.id, msg.text, voice, title)
                 }
         }
     }
@@ -1757,8 +1915,13 @@ class MainActivity : AppCompatActivity() {
                     )
                 "mcp", "mcp_store" ->
                     startActivity(Intent(this, McpSettingsActivity::class.java))
-                "terminal", "ssh", "cli_manager" ->
+                "terminal", "ssh" ->
                     startActivity(Intent(this, TerminalActivity::class.java))
+                "cli_manager", "opencode", "agy" ->
+                    startActivity(
+                        Intent(this, TerminalActivity::class.java)
+                            .putExtra(TerminalActivity.EXTRA_INITIAL_TAB, TerminalActivity.TAB_CLI),
+                    )
                 "browser", "shared_browser" ->
                     startActivity(Intent(this, BrowserActivity::class.java))
                 "model_picker" -> toggleRisingModelPopover()

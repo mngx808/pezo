@@ -22,7 +22,7 @@
             android:layout_height="56dp"
             app:navigationIcon="@drawable/ic_arrow_back"
             app:navigationIconTint="@color/pezo_text_primary"
-            app:title="API Keys"
+            app:title="@string/api_keys_title"
             app:titleTextColor="@color/pezo_text_primary">
 
             <TextView
@@ -34,7 +34,7 @@
                 android:background="@drawable/bg_status_connected"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
-                android:text="0 Saved • AES-256"
+                android:text="0 محفوظ • AES-256"
                 android:textColor="@color/pezo_success"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -83,7 +83,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="Smart Key Auto-Detect"
+                        android:text="التعرف الذكي التلقائي على المفاتيح"
                         android:textColor="@color/pezo_text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -102,7 +102,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Paste any OpenRouter, Anthropic, OpenAI, Gemini, NVIDIA, Groq, or xAI key — Pezo detects, encrypts &amp; routes it automatically."
+                    android:text="الصق أي مفتاح OpenRouter أو Anthropic أو OpenAI أو Gemini أو NVIDIA أو Groq أو Tavily — بيزو يكتشفه ويشفّره تلقائياً."
                     android:textColor="@color/pezo_text_secondary"
                     android:textSize="12sp" />
 
@@ -123,7 +123,7 @@
                         android:layout_weight="1"
                         android:background="@android:color/transparent"
                         android:fontFamily="monospace"
-                        android:hint="sk-or-... / sk-ant-... / sk-... / AIza..."
+                        android:hint="sk-or-... / sk-ant-... / tvly-... / AIza..."
                         android:importantForAutofill="no"
                         android:inputType="textNoSuggestions"
                         android:singleLine="true"
@@ -140,7 +140,7 @@
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:paddingHorizontal="10dp"
-                        android:text="Smart Paste"
+                        android:text="لصق ذكي"
                         android:textSize="11sp"
                         app:cornerRadius="10dp" />
                 </LinearLayout>
@@ -161,8 +161,9 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
 
-            <!-- Custom OpenAI-Compatible Endpoint + Advanced Local Core & Voice -->
+            <!-- Custom OpenAI-Compatible Providers Studio -->
             <LinearLayout
+                android:id="@+id/cardCustomProviders"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
@@ -173,7 +174,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Custom OpenAI Endpoint &amp; Core Settings"
+                    android:text="@string/custom_providers_title"
                     android:textColor="@color/pezo_text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -182,17 +183,80 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Optional: connect DeepSeek, Together, Ollama, or custom proxies + Telegram Chat ID."
+                    android:text="@string/custom_providers_desc"
                     android:textColor="@color/pezo_text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="11.5sp" />
+
+                <!-- Quick Presets -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipPresetOpenRouter"
+                            style="@style/Widget.Material3.Chip.Assist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="6dp"
+                            android:text="OpenRouter"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipPresetOpenCodeZen"
+                            style="@style/Widget.Material3.Chip.Assist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="6dp"
+                            android:text="OpenCode Zen"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipPresetDeepSeek"
+                            style="@style/Widget.Material3.Chip.Assist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="6dp"
+                            android:text="DeepSeek"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipPresetTogether"
+                            style="@style/Widget.Material3.Chip.Assist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="Together"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <EditText
+                    android:id="@+id/etCustomProviderName"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="@string/custom_provider_name"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textSize="12sp" />
 
                 <EditText
                     android:id="@+id/etCustomBaseUrl"
                     android:layout_width="match_parent"
                     android:layout_height="44dp"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="8dp"
                     android:background="@drawable/bg_key_input"
-                    android:hint="Custom Base URL (e.g. https://api.deepseek.com/v1)"
+                    android:hint="Base URL (https://openrouter.ai/api/v1)"
                     android:inputType="textUri"
                     android:paddingHorizontal="12dp"
                     android:singleLine="true"
@@ -208,8 +272,158 @@
                     android:layout_marginTop="8dp"
                     android:background="@drawable/bg_key_input"
                     android:fontFamily="monospace"
-                    android:hint="Custom Provider API Key"
+                    android:hint="@string/custom_provider_api_key"
                     android:inputType="textPassword"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/etCustomModelIds"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_key_input"
+                    android:fontFamily="monospace"
+                    android:hint="@string/custom_provider_models"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTestCustomProvider"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="@string/custom_provider_test"
+                        android:textSize="12sp"
+                        app:cornerRadius="10dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveCustomProvider"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="@string/custom_provider_save"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        app:cornerRadius="10dp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvCustomProviderTestResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textSize="11.5sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/llSavedCustomProviders"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+
+            <!-- Language, Voice & Core Settings Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="اللغة والصوت وإعدادات النواة"
+                    android:textColor="@color/pezo_text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/lang_label"
+                    android:textColor="@color/pezo_text_secondary"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnLangAr"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="@string/lang_ar"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold"
+                        app:cornerRadius="10dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnLangEn"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="@string/lang_en"
+                        android:textSize="12.5sp"
+                        app:cornerRadius="10dp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSelectVoice"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="اختيار الصوت (6 أصوات Edge Neural)"
+                    android:textSize="12sp"
+                    app:cornerRadius="10dp" />
+
+                <EditText
+                    android:id="@+id/etDefaultVoice"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_key_input"
+                    android:hint="الصوت الافتراضي (ar-EG-SalmaNeural)"
+                    android:inputType="text"
                     android:paddingHorizontal="12dp"
                     android:singleLine="true"
                     android:textColor="@color/pezo_text_primary"
@@ -223,7 +437,7 @@
                     android:layout_height="44dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/bg_key_input"
-                    android:hint="TELEGRAM_CHAT_ID (optional numeric chat ID)"
+                    android:hint="TELEGRAM_CHAT_ID (معرّف اختياري)"
                     android:inputType="text"
                     android:paddingHorizontal="12dp"
                     android:singleLine="true"
@@ -238,23 +452,8 @@
                     android:layout_height="44dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/bg_key_input"
-                    android:hint="Localhost Core URL (http://127.0.0.1:7420)"
+                    android:hint="عنوان النواة المحلية (http://127.0.0.1:7420)"
                     android:inputType="textUri"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
-                    android:textColor="@color/pezo_text_primary"
-                    android:textColorHint="@color/pezo_text_muted"
-                    android:textDirection="ltr"
-                    android:textSize="12sp" />
-
-                <EditText
-                    android:id="@+id/etDefaultVoice"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_key_input"
-                    android:hint="Default Neural Voice (ar-EG-SalmaNeural)"
-                    android:inputType="text"
                     android:paddingHorizontal="12dp"
                     android:singleLine="true"
                     android:textColor="@color/pezo_text_primary"
@@ -292,7 +491,7 @@
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:layout_marginEnd="10dp"
-            android:text="Sync"
+            android:text="مزامنة"
             app:cornerRadius="14dp"
             app:icon="@drawable/ic_sync" />
 
@@ -301,7 +500,7 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:text="Save &amp; Verify All"
+            android:text="@string/save_and_sync_keys"
             android:textStyle="bold"
             app:backgroundTint="@color/pezo_primary"
             app:cornerRadius="14dp"

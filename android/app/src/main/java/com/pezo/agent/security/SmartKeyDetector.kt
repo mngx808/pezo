@@ -114,11 +114,44 @@ object SmartKeyDetector {
             envKey = "TELEGRAM_BOT_TOKEN",
             providerId = "telegram",
             displayName = "Telegram Bot",
-            subtitle = "Task Alerts & Safety Gate Approvals",
+            subtitle = "إشعارات المهام وموافقات الأمان",
             placeholder = "123456789:AAH...",
             getKeyUrl = "https://t.me/BotFather",
             accentColorHex = "#0EA5E9",
             iconRes = R.drawable.ic_cat_chat,
+        ),
+        ProviderKeySpec(
+            envKey = "TAVILY_API_KEY",
+            providerId = "tavily",
+            displayName = "Tavily Search (اختياري)",
+            subtitle = "بحث ويب ذكي ومجاني للوكلاء (1000 طلب/شهر)",
+            placeholder = "tvly-...",
+            getKeyUrl = "https://app.tavily.com/home",
+            accentColorHex = "#14B8A6",
+            iconRes = R.drawable.ic_cat_web,
+            supportsTest = false,
+        ),
+        ProviderKeySpec(
+            envKey = "CONTEXT_DEV_API_KEY",
+            providerId = "context_dev",
+            displayName = "Context.dev Search (اختياري)",
+            subtitle = "بحث ويب وتوثيق سريع كمستوى احتياطي",
+            placeholder = "ctx_...",
+            getKeyUrl = "https://context.dev/",
+            accentColorHex = "#6366F1",
+            iconRes = R.drawable.ic_cat_web,
+            supportsTest = false,
+        ),
+        ProviderKeySpec(
+            envKey = "BRAVE_API_KEY",
+            providerId = "brave",
+            displayName = "Brave Search (اختياري)",
+            subtitle = "نتائج بحث ويب مستقلة بدون تتبع",
+            placeholder = "BSA...",
+            getKeyUrl = "https://api-dashboard.search.brave.com/app/keys",
+            accentColorHex = "#F97316",
+            iconRes = R.drawable.ic_cat_web,
+            supportsTest = false,
         ),
     )
 
@@ -170,6 +203,8 @@ object SmartKeyDetector {
             cleaned.startsWith("nvapi-") -> match("NVIDIA_API_KEY", "Prefix nvapi- (NVIDIA NIM)")
             cleaned.startsWith("gsk_") -> match("GROQ_API_KEY", "Prefix gsk_ (Groq)")
             cleaned.startsWith("xai-") -> match("XAI_API_KEY", "Prefix xai- (xAI Grok)")
+            cleaned.startsWith("tvly-") -> match("TAVILY_API_KEY", "Prefix tvly- (Tavily Search)")
+            cleaned.startsWith("BSA") -> match("BRAVE_API_KEY", "Prefix BSA (Brave Search)")
             cleaned.startsWith("ghp_") || cleaned.startsWith("github_pat_") ->
                 match("GITHUB_TOKEN", "Prefix ghp_/github_pat_ (GitHub)")
             TELEGRAM_REGEX.matches(cleaned) ->

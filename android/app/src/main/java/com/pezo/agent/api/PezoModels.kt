@@ -25,6 +25,10 @@ data class McpServerItem(
     val enabled: Boolean = false,
     val pinned: Boolean = false,
     val source: String = "curated",
+    val authKind: String = "",
+    val authConfigured: Boolean = false,
+    val tokenUrl: String? = null,
+    val requiredEnvName: String? = null,
 )
 
 data class McpCatalogPage(
@@ -293,6 +297,7 @@ data class UiConfigItem(
     val speechRate: Float = 1.0f,
     val stmCapacityThreshold: Int = 12,
     val revision: Long = 1L,
+    val language: String = "ar",
 )
 
 data class UiNavigationActionItem(
@@ -360,6 +365,7 @@ data class CliToolItem(
     val running: Boolean,
     val pid: Int?,
     val remoteSshServerId: String?,
+    val lastError: String? = null,
 )
 
 data class CliToolsSnapshot(
@@ -386,4 +392,44 @@ data class BrowserCommandItem(
     val text: String?,
     val script: String?,
     val html: String?,
+)
+
+data class CustomProviderItem(
+    val id: String,
+    val label: String,
+    val baseUrl: String,
+    val apiKey: String = "",
+    val apiKeyPreview: String = "",
+    val hasApiKey: Boolean = false,
+    val modelIds: List<String> = emptyList(),
+    val enabled: Boolean = true,
+)
+
+data class CustomProviderTestResult(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val message: String,
+    val discoveredModels: List<String> = emptyList(),
+)
+
+data class McpVerifyTokenResult(
+    val ok: Boolean,
+    val id: String,
+    val account: String? = null,
+    val enabled: Boolean = false,
+    val activeToolCount: Int = 0,
+)
+
+data class WebSearchItem(
+    val title: String,
+    val url: String,
+    val snippet: String,
+    val source: String,
+)
+
+data class WebSearchResponse(
+    val query: String,
+    val tierUsed: String,
+    val providerUsed: String,
+    val results: List<WebSearchItem>,
 )

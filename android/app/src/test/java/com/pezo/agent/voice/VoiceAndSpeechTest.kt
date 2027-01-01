@@ -82,4 +82,37 @@ class VoiceAndSpeechTest {
         assertTrue(chunks.all { it.length <= 180 })
         assertTrue(chunks.joinToString(" ").contains("تقسيم النص الطويل"))
     }
+
+    @Test
+    fun phase1SupportsSixVoicesAndStripsRawPathsAndMarkdown() {
+        val ids = PezoVoiceCatalog.VOICES.map { it.id }
+        assertEquals(
+            listOf(
+                "ar-EG-SalmaNeural",
+                "ar-EG-ShakerNeural",
+                "ar-SA-ZariyahNeural",
+                "ar-SA-HamedNeural",
+                "en-US-AriaNeural",
+                "en-US-GuyNeural",
+            ),
+            ids,
+        )
+        assertTrue(PezoVoiceCatalog.labelFor("ar-EG-SalmaNeural", arabic = true).contains("سلمى"))
+
+        val dirty = """
+            ### العنوان
+            تم تحديث `/home/antigravity/mngx808/pezo/crates/pezo-core/src/agent.rs` و crates/pezo-core/src/voice.rs
+            ---
+            النص **المهم** [تقرير](crates/pezo-core/src/lib.rs) و `VoiceController.kt`
+        """.trimIndent()
+        val cleaned = VoiceController.cleanForSpeech(dirty)
+        assertFalse("Should strip ###", cleaned.contains("###"))
+        assertFalse("Should strip **", cleaned.contains("**"))
+        assertFalse("Should strip ---", cleaned.contains("---"))
+        assertFalse("Should strip /home path", cleaned.contains("/home/"))
+        assertFalse("Should strip crates path", cleaned.contains("crates/"))
+        assertFalse("Should strip .kt filename", cleaned.contains("VoiceController.kt"))
+        assertTrue("Should keep Arabic content", cleaned.contains("العنوان") && cleaned.contains("المهم"))
+        assertEquals("1:05", VoiceController.formatDuration(65_000))
+    }
 }

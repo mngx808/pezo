@@ -68,7 +68,7 @@
                 android:background="@drawable/bg_badge"
                 android:paddingHorizontal="7dp"
                 android:paddingVertical="2dp"
-                android:text="Local Sandbox"
+                android:text="محلي"
                 android:textColor="@color/pezo_accent"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -81,7 +81,7 @@
                 android:background="@drawable/bg_badge"
                 android:paddingHorizontal="7dp"
                 android:paddingVertical="2dp"
-                android:text="No Auth"
+                android:text="بدون ربط"
                 android:textColor="@color/pezo_text_secondary"
                 android:textSize="10sp"
                 android:textStyle="bold" />

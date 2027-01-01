@@ -60,6 +60,7 @@ pub struct BrowserBridge {
     queue: Mutex<VecDeque<BrowserCommand>>,
     waiters: Mutex<HashMap<String, oneshot::Sender<BrowserCommandResult>>>,
     state: Mutex<BrowserSharedState>,
+    last_poll_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl Default for BrowserBridge {
@@ -77,10 +78,11 @@ impl BrowserBridge {
                 agent_controlling: false,
                 user_took_control: false,
                 current_url: "about:blank".into(),
-                current_title: "Pezo Shared Browser".into(),
+                current_title: "متصفح بيزو المشترك".into(),
                 pending_commands: 0,
                 last_preview_html: None,
             }),
+            last_poll_at: Mutex::new(None),
         }
     }
 
@@ -175,7 +177,7 @@ impl BrowserBridge {
 
     /// Enqueues a browser command for the Android WebView and waits briefly for its result.
     pub async fn dispatch(&self, mut cmd: BrowserCommand, wait_ms: u64) -> Result<Value> {
-        if cmd.action == "open" {
+        if cmd.action == "open" || cmd.action == "search_web" {
             if let Some(ref u) = cmd.url {
                 cmd.url = Some(Self::validate_browser_url(u)?);
             }
@@ -232,7 +234,25 @@ impl BrowserBridge {
         }
     }
 
+    pub fn is_webview_attached(&self) -> bool {
+        self.last_poll_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| t.elapsed() < Duration::from_secs(6))
+            .unwrap_or(false)
+    }
+
+    pub fn mark_webview_attached_for_test(&self) {
+        if let Ok(mut g) = self.last_poll_at.lock() {
+            *g = Some(std::time::Instant::now());
+        }
+    }
+
     pub fn poll_next(&self) -> Option<BrowserCommand> {
+        if let Ok(mut g) = self.last_poll_at.lock() {
+            *g = Some(std::time::Instant::now());
+        }
         self.queue.lock().ok()?.pop_front()
     }
 

@@ -20,7 +20,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Chat Tools (Active MCPs)"
+            android:text="أدوات المحادثة (MCP)"
             android:textColor="@color/pezo_text_primary"
             android:textSize="17sp"
             android:textStyle="bold" />
@@ -30,14 +30,14 @@
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Browse 100 MCPs" />
+            android:text="تصفّح الكل" />
     </LinearLayout>
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="10dp"
-        android:text="Toggle any MCP ON/OFF in an isolated sandbox for this chat."
+        android:text="فعّل أو أوقف أي أداة MCP موثّقة داخل هذه المحادثة."
         android:textColor="@color/pezo_text_secondary"
         android:textSize="12sp" />
 

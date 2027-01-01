@@ -21,7 +21,7 @@ use crate::ssh::SshManager;
 use crate::state::{PortableState, StateStore};
 use crate::telegram::TelegramBot;
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
-use crate::web::{WebFetchRequest, WebFetcher};
+use crate::web::{WebFetchRequest, WebFetcher, WebSearchRequest};
 
 const MAX_CHAT_TOOL_STEPS: usize = 8;
 
@@ -549,12 +549,15 @@ EXECUTION, SSH, CLI BRIDGE & SHARED BROWSER TOOLS:\n\
 - {\"tool\":\"run_shell\",\"command\":\"cargo check\"} | {\"tool\":\"ssh_exec\",\"server_id\":\"...\",\"command\":\"...\"}\n\
 - {\"tool\":\"cli_bridge_exec\",\"cli_id\":\"opencode|agy|gemini_cli\",\"prompt_or_command\":\"...\"}\n\
 - {\"tool\":\"web_fetch\",\"url\":\"https://...\",\"render_js\":false}\n\
+- {\"tool\":\"web_search\",\"query\":\"...\",\"max_results\":5}\n\
 - {\"tool\":\"browser_open\",\"url\":\"https://...\"} | {\"tool\":\"browser_read_dom\",\"selector\":null} | {\"tool\":\"browser_screenshot\"} | {\"tool\":\"browser_click\",\"selector\":\"...\"} | {\"tool\":\"browser_type\",\"selector\":\"...\",\"text\":\"...\"} | {\"tool\":\"browser_eval_js\",\"script\":\"...\"} | {\"tool\":\"browser_preview_html\",\"html\":\"...\",\"title\":\"...\"}\n\
 OFFLINE VISUALS: You can output clean standalone ```svg ... ``` diagrams/flowcharts/UI previews anytime — Pezo renders them natively offline even on text-only models.\n\
 Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags in your final reply.";
 
+        let guardrails = build_core_guardrail_prompt();
         let system_prompt = format!(
             "You are Pezo (بيزو), a personal autonomous AI agent running locally on the user's device with Dual Neural Memory (STM→LTM in `pezo_brain.db`), 4-Mode intelligence, Two-Layer Self-Control, Pure-Rust SSH, CLI Bridge, Shared Browser, and isolated MCP tools.\n\
+             {guardrails}\n\
              {mode_prompt}\n\
              {capabilities_ctx}{self_dev_ctx}{tool_protocol}{consolidation_ctx}\n\
              Reply naturally in the same language the user writes (Arabic, Egyptian Arabic, English, or mixed).{rules_ctx}{skills_ctx}{memory_ctx}{mcp_section}"
@@ -884,6 +887,30 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                         res.final_url,
                         res.markdown.len(),
                         res.backend
+                    ),
+                    data: serde_json::to_value(res)?,
+                })
+            }
+            ToolCall::WebSearch { query, max_results } => {
+                let web = self.web.as_ref().ok_or_else(|| {
+                    PezoError::Tool("WebFetcher is not attached to AgentEngine".into())
+                })?;
+                let res = web
+                    .search(
+                        &WebSearchRequest {
+                            query: query.clone(),
+                            max_results: *max_results,
+                        },
+                        self.browser.as_deref(),
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "web_search".to_string(),
+                    summary: format!(
+                        "Found {} result(s) via {} ({})",
+                        res.results.len(),
+                        res.provider_used,
+                        res.tier_used
                     ),
                     data: serde_json::to_value(res)?,
                 })
@@ -1394,8 +1421,10 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             None => String::new(),
         };
 
+        let guardrails = build_core_guardrail_prompt();
         let system_prompt = format!(
             r#"You are Pezo, a lightweight autonomous agent planner with open self-evolution access to your own codebase.
+{guardrails}
 Return ONLY valid JSON matching this schema (no extra prose):
 {{
   "summary": "short plan summary",
@@ -1421,6 +1450,7 @@ Available tools for `action` (or null for pure reasoning steps):
 - {{"tool":"list_dir","path":".","max_depth":2}}
 - {{"tool":"search_files","query":"...","path":"."}}
 - {{"tool":"run_shell","command":"..."}}
+- {{"tool":"web_search","query":"...","max_results":5}}
 - {{"tool":"web_fetch","url":"https://...","render_js":false}}{mcp_tools_section}
 Keep plans concise (1 to 5 small, verifiable steps)."#
         );
@@ -2147,6 +2177,14 @@ fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Strict system-level guardrails injected across chat, learn, plan, and tasks modes.
+pub fn build_core_guardrail_prompt() -> &'static str {
+    "STRICT CORE RULES (ALWAYS OBEY):\n\
+     1. NAME PRIVACY: NEVER guess, infer, or invent the user's name from typos, speech-to-text errors, handles, or casual wording. NEVER address the user by any name unless the user explicitly writes \"اسمي ...\" or \"my name is ...\" and asks you to save it.\n\
+     2. CLEAN RESPONSES (NO RAW PATHS): NEVER dump raw internal file paths (such as /home/..., /data/user/0/..., crates/..., or android/...) in normal conversation unless the user explicitly asks for the file path or code location.\n\
+     3. LIVE INTERNET SEARCH: When asked about current facts, news, documentation, packages, or anything outside verified memory, call `web_search` first, inspect top results with `web_fetch` or `browser_open` when helpful, and cite the real URLs returned."
+}
+
 /// Extracts `<pezo_tool>{...}</pezo_tool>` tool invocation blocks emitted by any LLM provider.
 pub fn extract_pezo_tool_calls(raw: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
@@ -2196,6 +2234,7 @@ fn format_tool_badge(call: &ToolCall) -> String {
         ToolCall::RunShell { .. } => "Shell".into(),
         ToolCall::McpCall { server_id, .. } => format!("MCP: {server_id}"),
         ToolCall::WebFetch { .. } => "Web Fetch".into(),
+        ToolCall::WebSearch { .. } => "بحث الويب".into(),
         ToolCall::SelfInspect { .. } => "Self-Inspect".into(),
         ToolCall::SelfDiff => "Self-Diff".into(),
         ToolCall::RollbackFile { .. } => "Rollback".into(),
@@ -2449,5 +2488,71 @@ mod tests {
             .unwrap()
             .contains("\"v2\""));
         assert!(sd.config().custom_instructions.contains("Always confirm edits concisely."));
+    }
+
+    struct CapturingLlm {
+        captured_system: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl LlmClient for CapturingLlm {
+        async fn complete(&self, request: LlmRequest) -> Result<LlmResponse> {
+            let sys = request.messages.first().map(|m| m.content.clone());
+            *self.captured_system.lock().unwrap() = sys;
+            Ok(LlmResponse {
+                content: "تم".into(),
+                thinking: None,
+                provider: ProviderKind::Mock,
+                model: "mock-v1".into(),
+                fallback_used: false,
+            })
+        }
+
+        fn provider_statuses(&self) -> Vec<ProviderStatus> {
+            vec![]
+        }
+
+        async fn test_provider(
+            &self,
+            provider: ProviderKind,
+            _key_override: Option<&str>,
+        ) -> ProviderTestResult {
+            ProviderTestResult {
+                ok: true,
+                provider: provider.to_string(),
+                latency_ms: 1,
+                message: "ok".into(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn system_prompt_enforces_no_name_guessing_and_no_raw_paths() {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path().join("pezo_brain.db")).unwrap();
+        let state = StateStore::new(dir.path().join("state.json"));
+        let llm = Arc::new(CapturingLlm {
+            captured_system: Mutex::new(None),
+        });
+        let engine = AgentEngine::new(
+            brain,
+            state,
+            llm.clone(),
+            ToolExecutor::new(dir.path().to_path_buf()),
+            SafetyGate::default(),
+        );
+
+        let _ = engine.chat("مرحبا بيزو", &LlmOverride::default()).await.unwrap();
+        let sys = llm
+            .captured_system
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("system prompt must be captured");
+
+        assert!(sys.contains("NEVER guess, infer, or invent the user's name"));
+        assert!(sys.contains("اسمي"));
+        assert!(sys.contains("NEVER dump raw internal file paths"));
+        assert!(sys.contains("web_search"));
     }
 }

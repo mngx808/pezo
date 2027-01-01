@@ -72,6 +72,8 @@ pub struct UiConfig {
     pub speech_rate: f32,
     #[serde(default = "default_stm_threshold")]
     pub stm_capacity_threshold: usize,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default)]
     pub revision: u64,
 }
@@ -103,6 +105,9 @@ fn default_one() -> f32 {
 fn default_stm_threshold() -> usize {
     12
 }
+fn default_language() -> String {
+    "ar".into()
+}
 
 impl Default for UiConfig {
     fn default() -> Self {
@@ -121,6 +126,7 @@ impl Default for UiConfig {
             default_voice: default_voice(),
             speech_rate: 1.0,
             stm_capacity_threshold: default_stm_threshold(),
+            language: default_language(),
             revision: 1,
         }
     }
@@ -142,6 +148,7 @@ pub struct UiConfigPatch {
     pub default_voice: Option<String>,
     pub speech_rate: Option<f32>,
     pub stm_capacity_threshold: Option<usize>,
+    pub language: Option<String>,
     #[serde(default)]
     pub reset: bool,
 }
@@ -550,6 +557,13 @@ impl AppControlManager {
         }
         if let Some(th) = patch.stm_capacity_threshold {
             cfg.stm_capacity_threshold = th.clamp(10, 15);
+        }
+        if let Some(lang) = patch.language.as_deref() {
+            cfg.language = if lang.eq_ignore_ascii_case("en") {
+                "en".into()
+            } else {
+                "ar".into()
+            };
         }
 
         cfg.revision = cfg.revision.saturating_add(1);

@@ -320,9 +320,9 @@ impl SelfDevManager {
         let files = self.index_source_files(None);
         let modified = self.modified_rel_paths();
         let avail = if self.source_available() {
-            format!("OPEN ({} indexed files at {})", files.len(), self.self_source_dir.display())
+            format!("OPEN ({} indexed files)", files.len())
         } else {
-            format!("UNPACK PENDING (target: {})", self.self_source_dir.display())
+            "UNPACK PENDING (internal source root)".to_string()
         };
         let mod_line = if modified.is_empty() {
             "none yet".to_string()

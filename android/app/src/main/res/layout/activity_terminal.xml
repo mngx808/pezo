@@ -21,7 +21,7 @@
             android:layout_height="56dp"
             app:navigationIcon="@drawable/ic_arrow_back"
             app:navigationIconTint="@color/pezo_text_primary"
-            app:title="Terminal • SSH • CLI Bridge"
+            app:title="@string/terminal_title"
             app:titleTextColor="@color/pezo_text_primary" />
 
         <LinearLayout
@@ -41,9 +41,9 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="Terminal"
+                android:text="الطرفية"
                 android:textColor="@color/pezo_accent"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -56,23 +56,23 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="SSH Servers"
+                android:text="خوادم SSH"
                 android:textColor="@color/pezo_text_secondary"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tabTermCli"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
-                android:layout_weight="1"
+                android:layout_weight="1.25"
                 android:background="@drawable/bg_status_muted"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="CLI Manager"
+                android:text="أدوات CLI"
                 android:textColor="@color/pezo_text_secondary"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
@@ -106,7 +106,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Target: Local Workspace"
+                    android:text="الهدف: مساحة العمل المحلية"
                     android:textColor="@color/pezo_accent"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -121,7 +121,7 @@
                     android:focusable="true"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="4dp"
-                    android:text="Local"
+                    android:text="محلي"
                     android:textColor="@color/pezo_text_secondary"
                     android:textSize="11.5sp"
                     android:visibility="gone" />
@@ -135,7 +135,7 @@
                     android:focusable="true"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="4dp"
-                    android:text="Clear"
+                    android:text="مسح"
                     android:textColor="@color/pezo_text_secondary"
                     android:textSize="11.5sp" />
             </LinearLayout>
@@ -153,8 +153,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
-                    android:text="$ Pezo Terminal v0.7 ready.\n$ Type a local command, or select an SSH server in the SSH tab.\n"
+                    android:text="$ طرفية بيزو جاهزة.\n$ اكتب أي أمر محلي أو اختر خادم SSH من تبويب خوادم SSH.\n"
                     android:textColor="#D1FAE5"
+                    android:textDirection="ltr"
                     android:textIsSelectable="true"
                     android:textSize="12.5sp" />
             </ScrollView>
@@ -179,17 +180,19 @@
                     android:hint="ls -la / whoami / git status…"
                     android:imeOptions="actionSend"
                     android:inputType="textNoSuggestions"
+                    android:layoutDirection="ltr"
                     android:padding="8dp"
                     android:singleLine="true"
                     android:textColor="@color/pezo_text_primary"
                     android:textColorHint="@color/pezo_text_muted"
+                    android:textDirection="ltr"
                     android:textSize="13sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnTermRun"
                     android:layout_width="wrap_content"
                     android:layout_height="38dp"
-                    android:text="Run"
+                    android:text="تشغيل"
                     android:textColor="#FFFFFF"
                     android:textSize="12sp"
                     android:textStyle="bold"
@@ -215,7 +218,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="44dp"
                     android:layout_marginBottom="12dp"
-                    android:text="+ Add SSH Server (Password or Private Key)"
+                    android:text="+ إضافة خادم SSH (كلمة مرور أو مفتاح خاص)"
                     android:textColor="#FFFFFF"
                     android:textSize="12.5sp"
                     android:textStyle="bold"
@@ -245,7 +248,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
+                    android:layout_marginBottom="10dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
                     android:padding="12dp">
@@ -253,7 +256,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="CLI-to-API Bridge &amp; Thermal Guard"
+                        android:text="@string/cli_manager_entry"
                         android:textColor="@color/pezo_text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -263,9 +266,28 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Thermal Guard: Max 1 active CLI • Auto-stop after 7 min idle • glibc-min-arm64 bundled"
+                        android:text="الحماية الحرارية: أداة CLI نشطة واحدة كحد أقصى • إيقاف تلقائي بعد 7 دقائق خمول • تحقق SHA-256"
                         android:textColor="@color/pezo_accent"
                         android:textSize="11.5sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pbCliInstallProgress"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:indeterminate="true"
+                        android:indeterminateTint="@color/pezo_accent"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvCliInstallStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textColor="@color/pezo_gold"
+                        android:textSize="11.5sp"
+                        android:visibility="gone" />
                 </LinearLayout>
 
                 <LinearLayout

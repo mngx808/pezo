@@ -106,11 +106,12 @@ impl SafetyGate {
             | ToolCall::ListDir { .. }
             | ToolCall::SearchFiles { .. }
             | ToolCall::WebFetch { .. }
+            | ToolCall::WebSearch { .. }
             | ToolCall::SelfInspect { .. }
             | ToolCall::SelfDiff => SafetyAssessment {
                 risk: RiskLevel::Safe,
                 requires_approval: false,
-                reason: "Read-only inspection/fetch is auto-approved (SSRF & workspace/secret boundaries enforced)".to_string(),
+                reason: "Read-only inspection/fetch/search is auto-approved (SSRF & workspace/secret boundaries enforced)".to_string(),
             },
             ToolCall::WriteFile { path, .. } => SafetyAssessment {
                 risk: RiskLevel::Moderate,
@@ -191,6 +192,7 @@ impl SafetyGate {
                 | ToolCall::ListDir { .. }
                 | ToolCall::SearchFiles { .. }
                 | ToolCall::WebFetch { .. }
+                | ToolCall::WebSearch { .. }
                 | ToolCall::SelfInspect { .. }
                 | ToolCall::SelfDiff
                 | ToolCall::AppGuide { .. }

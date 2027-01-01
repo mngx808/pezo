@@ -21,7 +21,9 @@ use crate::brain::NewNode;
 use crate::browser_bridge::{BrowserBridge, BrowserCommand, BrowserCommandResult};
 use crate::cli_bridge::CliProviderBridge;
 use crate::error::PezoError;
-use crate::llm::{curated_model_presets, LlmOverride, ModelPreset, ProviderKind, ThinkingEffort};
+use crate::llm::{
+    curated_model_presets, LlmOverride, ModelPreset, ProviderKind, PulseModelEntry, ThinkingEffort,
+};
 use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
@@ -32,7 +34,7 @@ use crate::state::PortableState;
 use crate::telegram::TelegramBot;
 use crate::tools::ToolCall;
 use crate::voice::{SttRequest, TtsRequest, VoiceEngine};
-use crate::web::{WebFetchRequest, WebFetcher};
+use crate::web::{WebFetchRequest, WebFetcher, WebSearchRequest};
 use crate::PezoRuntime;
 
 #[derive(Clone)]
@@ -109,6 +111,8 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/mcp/{id}/pin", patch(pin_mcp_path))
         .route("/mcp/{id}/config", patch(update_mcp_config))
         .route("/api/v1/mcp/{id}/config", patch(update_mcp_config))
+        .route("/mcp/{id}/verify-token", post(verify_mcp_token))
+        .route("/api/v1/mcp/{id}/verify-token", post(verify_mcp_token))
         .route("/mcp/{id}/call", post(call_mcp_tool))
         .route("/api/v1/mcp/{id}/call", post(call_mcp_tool))
         // ---------------------------------------------------------------------
@@ -121,12 +125,14 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/voice/stt", post(voice_stt))
         .route("/api/v1/voice/stt", post(voice_stt))
         // ---------------------------------------------------------------------
-        // Obscura/HTML-to-Markdown Web Fetcher + Telegram Bot
+        // Obscura/HTML-to-Markdown Web Fetcher, Web Search + Telegram Bot
         // ---------------------------------------------------------------------
         .route("/web/status", get(web_status))
         .route("/api/v1/web/status", get(web_status))
         .route("/web/fetch", post(web_fetch))
         .route("/api/v1/web/fetch", post(web_fetch))
+        .route("/web/search", post(web_search))
+        .route("/api/v1/web/search", post(web_search))
         .route("/telegram/status", get(telegram_status))
         .route("/api/v1/telegram/status", get(telegram_status))
         .route("/telegram/notify", post(telegram_notify))
@@ -134,12 +140,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/telegram/poll", post(telegram_poll))
         .route("/api/v1/telegram/poll", post(telegram_poll))
         // ---------------------------------------------------------------------
-        // Secure API Keys Vault (with live Test Connection) + Brain/State Sync
+        // Secure API Keys Vault (with live Test Connection) + Custom Providers + Sync
         // ---------------------------------------------------------------------
         .route("/config/keys", get(get_keys_status).post(update_keys_vault))
         .route("/api/v1/config/keys", get(get_keys_status).post(update_keys_vault))
         .route("/config/keys/test", post(test_key_connection))
         .route("/api/v1/config/keys/test", post(test_key_connection))
+        .route("/config/custom-providers", get(list_custom_providers).post(upsert_custom_provider))
+        .route("/api/v1/config/custom-providers", get(list_custom_providers).post(upsert_custom_provider))
+        .route("/config/custom-providers/test", post(test_custom_provider))
+        .route("/api/v1/config/custom-providers/test", post(test_custom_provider))
+        .route("/config/custom-providers/{id}", delete(delete_custom_provider))
+        .route("/api/v1/config/custom-providers/{id}", delete(delete_custom_provider))
         .route("/sync/status", get(sync_status))
         .route("/api/v1/sync/status", get(sync_status))
         .route("/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
@@ -265,10 +277,19 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "bad_request", "message": msg }),
             ),
-            PezoError::Mcp(msg) => (
-                StatusCode::BAD_GATEWAY,
-                json!({ "error": "mcp_error", "message": msg }),
-            ),
+            PezoError::Mcp(msg) => {
+                if msg.contains("AUTH_REQUIRED") {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        json!({ "error": "auth_required", "message": msg }),
+                    )
+                } else {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "error": "mcp_error", "message": msg }),
+                    )
+                }
+            }
             PezoError::Voice(msg) => (
                 StatusCode::BAD_GATEWAY,
                 json!({ "error": "voice_error", "message": msg }),
@@ -722,6 +743,38 @@ async fn update_mcp_config(
 }
 
 #[derive(Deserialize)]
+struct VerifyMcpTokenBody {
+    token: String,
+    #[serde(default)]
+    env_key: Option<String>,
+}
+
+async fn verify_mcp_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<VerifyMcpTokenBody>,
+) -> ApiResult<Json<Value>> {
+    let result = state
+        .mcp
+        .verify_and_save_token(&id, body.env_key.as_deref(), &body.token)
+        .await?;
+    // Sync known vault keys so self-dev / search / telegram share the verified secret seamlessly.
+    let vault_key = match id.to_lowercase().as_str() {
+        "github" => Some("GITHUB_TOKEN"),
+        "telegram" => Some("TELEGRAM_BOT_TOKEN"),
+        "brave-search" => Some("BRAVE_API_KEY"),
+        "tavily" => Some("TAVILY_API_KEY"),
+        _ => None,
+    };
+    if let Some(vk) = vault_key {
+        let mut map = HashMap::new();
+        map.insert(vk.to_string(), body.token.trim().to_string());
+        let _ = state.secrets.update_keys(&map);
+    }
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
 struct CallMcpBody {
     tool_name: String,
     #[serde(default)]
@@ -781,11 +834,22 @@ async fn voice_tts(
     State(state): State<AppState>,
     Json(body): Json<TtsHttpBody>,
 ) -> ApiResult<Response> {
+    let effective_voice = match body.voice.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if !v.eq_ignore_ascii_case("auto") => Some(v.to_string()),
+        _ => {
+            let ui_voice = state.app_control.ui_config().default_voice;
+            if ui_voice.trim().is_empty() {
+                None
+            } else {
+                Some(ui_voice)
+            }
+        }
+    };
     let res = state
         .voice
         .synthesize(&TtsRequest {
             text: body.text,
-            voice: body.voice,
+            voice: effective_voice,
             rate: body.rate,
             pitch: body.pitch,
         })
@@ -941,6 +1005,14 @@ async fn web_fetch(
     Ok(Json(serde_json::to_value(result).unwrap_or_default()))
 }
 
+async fn web_search(
+    State(state): State<AppState>,
+    Json(body): Json<WebSearchRequest>,
+) -> ApiResult<Json<Value>> {
+    let result = state.web.search(&body, Some(state.browser.as_ref())).await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
 async fn telegram_status(State(state): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(state.telegram.status()).unwrap_or_default())
 }
@@ -1000,6 +1072,265 @@ async fn update_keys_vault(
         "saved": true,
         "status": status,
     })))
+}
+
+fn mask_key_preview(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.len() <= 8 {
+        return "••••".to_string();
+    }
+    format!("{}••••{}", &t[..4], &t[t.len() - 4..])
+}
+
+async fn list_custom_providers(State(state): State<AppState>) -> Json<Value> {
+    let items: Vec<Value> = state
+        .app_control
+        .model_registry()
+        .custom_providers
+        .into_iter()
+        .map(|cp| {
+            let has_key = !cp.api_key.trim().is_empty();
+            let preview = mask_key_preview(&cp.api_key);
+            json!({
+                "id": cp.id,
+                "label": cp.label,
+                "base_url": cp.base_url,
+                "has_api_key": has_key,
+                "api_key_preview": preview,
+                "model_ids": cp.model_ids,
+                "enabled": cp.enabled,
+            })
+        })
+        .collect();
+    Json(json!({ "providers": items }))
+}
+
+#[derive(Deserialize)]
+struct UpsertCustomProviderBody {
+    #[serde(default)]
+    id: String,
+    label: String,
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model_ids: Vec<String>,
+    #[serde(default = "default_true_api")]
+    enabled: bool,
+}
+
+fn default_true_api() -> bool {
+    true
+}
+
+fn slugify_provider_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in raw.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("custom-{}", uuid::Uuid::new_v4().simple())
+    } else {
+        trimmed
+    }
+}
+
+async fn upsert_custom_provider(
+    State(state): State<AppState>,
+    Json(body): Json<UpsertCustomProviderBody>,
+) -> ApiResult<Json<Value>> {
+    let label = body.label.trim().to_string();
+    let base_url = body.base_url.trim().trim_end_matches('/').to_string();
+    if label.is_empty() || base_url.is_empty() {
+        return Err(ApiError(PezoError::Config(
+            "اسم المزود ورابط Base URL مطلوبان".into(),
+        )));
+    }
+    let id = if body.id.trim().is_empty() {
+        slugify_provider_id(&label)
+    } else {
+        slugify_provider_id(&body.id)
+    };
+    let existing_key = state
+        .app_control
+        .model_registry()
+        .custom_providers
+        .into_iter()
+        .find(|p| p.id == id)
+        .map(|p| p.api_key)
+        .unwrap_or_default();
+    let effective_key = if body.api_key.trim().is_empty() {
+        existing_key
+    } else {
+        body.api_key.trim().to_string()
+    };
+    let model_ids: Vec<String> = body
+        .model_ids
+        .into_iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    let cp = CustomProviderConfig {
+        id: id.clone(),
+        label,
+        base_url,
+        api_key: effective_key,
+        model_ids,
+        enabled: body.enabled,
+    };
+    let has_api_key = !cp.api_key.is_empty();
+    let api_key_preview = mask_key_preview(&cp.api_key);
+    let _ = state
+        .app_control
+        .manage_models("add_custom_provider", &[], None, Some(cp.clone()))?;
+    Ok(Json(json!({
+        "saved": true,
+        "provider": {
+            "id": cp.id,
+            "label": cp.label,
+            "base_url": cp.base_url,
+            "has_api_key": has_api_key,
+            "api_key_preview": api_key_preview,
+            "model_ids": cp.model_ids,
+            "enabled": cp.enabled,
+        }
+    })))
+}
+
+async fn delete_custom_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let _ = state
+        .app_control
+        .manage_models("remove_custom_provider", &[], Some(&id), None)?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+#[derive(Deserialize)]
+struct TestCustomProviderBody {
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model_id: Option<String>,
+}
+
+async fn test_custom_provider(Json(body): Json<TestCustomProviderBody>) -> Json<Value> {
+    let start = std::time::Instant::now();
+    let base = body.base_url.trim().trim_end_matches('/');
+    if base.is_empty() || (!base.starts_with("http://") && !base.starts_with("https://")) {
+        return Json(json!({
+            "ok": false,
+            "latency_ms": 0,
+            "message": "رابط Base URL غير صالح (يجب أن يبدأ بـ http:// أو https://)",
+            "discovered_models": []
+        }));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent(concat!("Pezo-Agent/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let mut models_req = client.get(format!("{base}/models"));
+    if !body.api_key.trim().is_empty() {
+        models_req = models_req.bearer_auth(body.api_key.trim());
+    }
+    if let Ok(resp) = models_req.send().await {
+        let latency_ms = start.elapsed().as_millis() as u64;
+        let status = resp.status();
+        if status.is_success() {
+            let val: Value = resp.json().await.unwrap_or(Value::Null);
+            let discovered: Vec<String> = val["data"]
+                .as_array()
+                .or_else(|| val["models"].as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item["id"]
+                                .as_str()
+                                .or_else(|| item["name"].as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        })
+                        .take(12)
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Json(json!({
+                "ok": true,
+                "latency_ms": latency_ms,
+                "message": format!("تم الاتصال بنجاح ({latency_ms}ms) — تم اكتشاف {} موديل", discovered.len()),
+                "discovered_models": discovered
+            }));
+        }
+        if status != StatusCode::NOT_FOUND && status != StatusCode::METHOD_NOT_ALLOWED {
+            return Json(json!({
+                "ok": false,
+                "latency_ms": latency_ms,
+                "message": format!("رفض الخادم الاتصال (HTTP {status})"),
+                "discovered_models": []
+            }));
+        }
+    }
+
+    if let Some(mid) = body.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut chat_req = client.post(format!("{base}/chat/completions")).json(&json!({
+            "model": mid,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 4
+        }));
+        if !body.api_key.trim().is_empty() {
+            chat_req = chat_req.bearer_auth(body.api_key.trim());
+        }
+        match chat_req.send().await {
+            Ok(resp) => {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                if resp.status().is_success() {
+                    return Json(json!({
+                        "ok": true,
+                        "latency_ms": latency_ms,
+                        "message": format!("تم التحقق من الموديل '{mid}' ({latency_ms}ms)"),
+                        "discovered_models": [mid]
+                    }));
+                }
+                return Json(json!({
+                    "ok": false,
+                    "latency_ms": latency_ms,
+                    "message": format!("فشل اختبار الموديل (HTTP {})", resp.status()),
+                    "discovered_models": []
+                }));
+            }
+            Err(e) => {
+                return Json(json!({
+                    "ok": false,
+                    "latency_ms": start.elapsed().as_millis() as u64,
+                    "message": format!("خطأ شبكة: {e}"),
+                    "discovered_models": []
+                }));
+            }
+        }
+    }
+
+    Json(json!({
+        "ok": false,
+        "latency_ms": start.elapsed().as_millis() as u64,
+        "message": "تعذر الاتصال بـ /models — جرّب إضافة Model ID واحد للاختبار المباشر",
+        "discovered_models": []
+    }))
 }
 
 async fn sync_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -1164,6 +1495,30 @@ async fn list_models(State(state): State<AppState>) -> Json<Value> {
 async fn pulse_live_models(State(state): State<AppState>) -> Json<Value> {
     let mut report = state.engine.llm().pulse_models().await;
     let mut models = state.app_control.apply_to_pulse_models(report.models);
+    for cp in state.app_control.model_registry().custom_providers {
+        if !cp.enabled {
+            continue;
+        }
+        for mid in cp.model_ids {
+            let trimmed = mid.trim();
+            if trimmed.is_empty() || models.iter().any(|m| m.id.eq_ignore_ascii_case(trimmed)) {
+                continue;
+            }
+            let pretty = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
+            models.push(PulseModelEntry {
+                id: trimmed.to_string(),
+                label: format!("{pretty} ({})", cp.label),
+                provider: ProviderKind::Custom,
+                provider_label: cp.label.clone(),
+                latency_ms: 0,
+                live: true,
+                supports_vision: false,
+                supports_pdf: false,
+                thinking_levels: vec!["off".into(), "medium".into(), "high".into()],
+                badge: "Custom".into(),
+            });
+        }
+    }
     for cli_m in state.cli_bridge.active_cli_models() {
         if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&cli_m.id)) {
             models.push(cli_m);
@@ -2125,7 +2480,11 @@ mod tests {
             dir.path().to_path_buf(),
         );
         let catalog = McpCatalog::open(&cfg.db_path, cfg.mcp.registry_url.clone()).unwrap();
-        let mcp = Arc::new(McpSandboxManager::new(catalog, &cfg.mcp));
+        let mcp = Arc::new(
+            McpSandboxManager::new(catalog, &cfg.mcp)
+                .with_workspace_root(dir.path().to_path_buf())
+                .with_process_env_fallback(false),
+        );
         let voice = Arc::new(VoiceEngine::from_config(&cfg).unwrap());
         let web = Arc::new(WebFetcher::from_config(&cfg.web).unwrap());
         let telegram = Arc::new(TelegramBot::from_config(&cfg.telegram).unwrap());
@@ -2298,8 +2657,9 @@ mod tests {
         let second_id = mcp_json["items"][1]["id"].as_str().unwrap();
         assert_eq!(second_id, "canva");
 
-        // 5. Toggling a famous MCP ON works cleanly (via sandbox or MobileBridge)
-        let toggle_res = app
+        // 5. Honest MCP auth gate: unconfigured OAuth Canva & unauthenticated GitHub return 401;
+        //    local_ready filesystem MCP activates cleanly with 200 OK.
+        let canva_res = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -2311,7 +2671,35 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(toggle_res.status(), StatusCode::OK);
+        assert_eq!(canva_res.status(), StatusCode::UNAUTHORIZED);
+
+        let gh_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp/github/toggle")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gh_res.status(), StatusCode::UNAUTHORIZED);
+
+        let fs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp/filesystem/toggle")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fs_res.status(), StatusCode::OK);
 
         // 6. 10-Step Continuous Loop executes, writes deliverable file, learns, and proposes next task
         let task_res = app

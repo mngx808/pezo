@@ -64,6 +64,11 @@ pub enum ToolCall {
         #[serde(default)]
         render_js: bool,
     },
+    WebSearch {
+        query: String,
+        #[serde(default = "default_web_search_max")]
+        max_results: usize,
+    },
     SelfInspect {
         #[serde(default)]
         query: Option<String>,
@@ -157,6 +162,10 @@ pub enum ToolCall {
     },
 }
 
+fn default_web_search_max() -> usize {
+    5
+}
+
 fn default_ssh_timeout() -> u64 {
     30
 }
@@ -181,6 +190,7 @@ impl ToolCall {
             ToolCall::RunShell { .. } => "run_shell",
             ToolCall::McpCall { .. } => "mcp_call",
             ToolCall::WebFetch { .. } => "web_fetch",
+            ToolCall::WebSearch { .. } => "web_search",
             ToolCall::SelfInspect { .. } => "self_inspect",
             ToolCall::SelfDiff => "self_diff",
             ToolCall::RollbackFile { .. } => "rollback_file",
@@ -342,6 +352,9 @@ impl ToolExecutor {
             ))),
             ToolCall::WebFetch { url, .. } => Err(PezoError::Tool(format!(
                 "WebFetch for '{url}' must be dispatched through AgentEngine/WebFetcher"
+            ))),
+            ToolCall::WebSearch { query, .. } => Err(PezoError::Tool(format!(
+                "WebSearch for '{query}' must be dispatched through AgentEngine/WebFetcher"
             ))),
             ToolCall::SelfInspect { .. }
             | ToolCall::SelfDiff

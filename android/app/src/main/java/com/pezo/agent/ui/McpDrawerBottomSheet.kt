@@ -16,8 +16,7 @@ import com.pezo.agent.databinding.SheetMcpDrawerBinding
 import kotlinx.coroutines.launch
 
 /**
- * Claude-style compact bottom-bar MCP tools drawer for toggling sandboxes ON/OFF
- * right inside the chat without cluttering the top of the screen.
+ * درج أدوات MCP السريع داخل الدردشة مع التحقق الصادق من التوثيق قبل التفعيل.
  */
 class McpDrawerBottomSheet(
     private val onMcpChanged: () -> Unit = {},
@@ -48,12 +47,27 @@ class McpDrawerBottomSheet(
         }
 
         adapter = McpCatalogAdapter { item, enabled, done ->
+            val honesty = McpAuthDialogHelper.classify(item)
+            if (enabled && honesty == McpAuthDialogHelper.HonestyState.OAUTH_UNCONFIGURED) {
+                Toast.makeText(requireContext(), "يتطلب إعداد OAuth — غير مفعّل بعد", Toast.LENGTH_SHORT).show()
+                done(false)
+                return@McpCatalogAdapter
+            }
+            if (enabled && honesty == McpAuthDialogHelper.HonestyState.NEEDS_TOKEN) {
+                McpAuthDialogHelper.showTokenSetupDialog(requireContext(), viewLifecycleOwner.lifecycleScope, item) {
+                    onMcpChanged()
+                    loadQuickTools(app)
+                }
+                done(false)
+                return@McpCatalogAdapter
+            }
+
             viewLifecycleOwner.lifecycleScope.launch {
                 runCatching { app.api.toggleMcp(item.id, enabled) }
                     .onSuccess { res ->
                         Toast.makeText(
                             requireContext(),
-                            "${item.title}: ${if (res.enabled) "ON" else "OFF"} (${res.activeToolCount} tools)",
+                            "${item.title}: ${if (res.enabled) "● متصل" else "متوقف"} (${res.activeToolCount} أداة)",
                             Toast.LENGTH_SHORT,
                         ).show()
                         done(true)
@@ -63,7 +77,7 @@ class McpDrawerBottomSheet(
                     .onFailure { err ->
                         Toast.makeText(
                             requireContext(),
-                            "Toggle failed: ${err.message}",
+                            "تعذر التفعيل: ${err.message}",
                             Toast.LENGTH_LONG,
                         ).show()
                         done(false)

@@ -146,25 +146,38 @@ class NeuralBrainActivity : AppCompatActivity() {
 
     private fun setupLoopAndSettingsPanel() {
         binding.btnRunLoopTask.setOnClickListener { showRunLoopTaskDialog() }
+        val isAr = LocaleHelper.isArabic(this)
+        binding.btnBrainLangAr.alpha = if (isAr) 1f else 0.6f
+        binding.btnBrainLangEn.alpha = if (!isAr) 1f else 0.6f
+        binding.btnBrainLangAr.setOnClickListener { switchBrainLanguage(LocaleHelper.LANG_AR) }
+        binding.btnBrainLangEn.setOnClickListener { switchBrainLanguage(LocaleHelper.LANG_EN) }
         binding.btnExportBrainBackup.setOnClickListener {
             lifecycleScope.launch {
                 runCatching { app.api.exportSyncBundle() }
                     .onSuccess { bundle ->
                         Toast.makeText(
                             this@NeuralBrainActivity,
-                            "pezo_brain.db verified (${bundle.brainBytes / 1024} KB • SHA ${bundle.brainSha256.take(10)})",
+                            "تم التحقق من pezo_brain.db (${bundle.brainBytes / 1024} KB • SHA ${bundle.brainSha256.take(10)})",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
                     .onFailure { err ->
                         Toast.makeText(
                             this@NeuralBrainActivity,
-                            "Backup check failed: ${err.message}",
+                            "فشل فحص النسخة الاحتياطية: ${err.message}",
                             Toast.LENGTH_LONG,
                         ).show()
                     }
             }
         }
+    }
+
+    private fun switchBrainLanguage(lang: String) {
+        LocaleHelper.applyAndPersist(this, lang)
+        lifecycleScope.launch {
+            runCatching { app.api.updateUiConfig(language = lang) }
+        }
+        recreate()
     }
 
     private fun setupSelfDevPanel() {

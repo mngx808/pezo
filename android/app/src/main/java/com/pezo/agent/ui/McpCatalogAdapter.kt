@@ -34,7 +34,6 @@ class McpCatalogAdapter(
         val b = holder.binding
         val dp = b.root.resources.displayMetrics.density
 
-        // Load real company brand logo asynchronously with instant colored vector fallback!
         LogoImageLoader.loadInto(
             context = b.root.context,
             url = item.logoUrl,
@@ -58,23 +57,42 @@ class McpCatalogAdapter(
         b.tvMcpDesc.text = item.description
 
         val transportLabel = McpIconResolver.transportLabel(item.transport)
-        b.tvTransportBadge.text = transportLabel
+        b.tvTransportBadge.text = if (transportLabel == "Remote HTTP") "سحابي HTTP" else "محلي STDIO"
         b.tvTransportBadge.setTextColor(
             if (transportLabel == "Remote HTTP") 0xFF2DD4BF.toInt() else 0xFFA78BFA.toInt(),
         )
 
-        b.tvAuthBadge.text = item.authBadge.ifBlank { "No Auth" }
-        b.tvAuthBadge.setTextColor(McpIconResolver.authBadgeColor(item.authBadge))
+        val honesty = McpAuthDialogHelper.classify(item)
+        b.tvAuthBadge.text = McpAuthDialogHelper.badgeText(item)
+        b.tvAuthBadge.setTextColor(McpAuthDialogHelper.badgeColor(item))
 
         b.swMcpEnabled.setOnCheckedChangeListener(null)
-        b.swMcpEnabled.isChecked = item.enabled
-        b.swMcpEnabled.setOnCheckedChangeListener { btn, checked ->
-            btn.isEnabled = false
-            onToggle(item, checked) { ok ->
-                btn.isEnabled = true
-                if (!ok) {
+        if (honesty == McpAuthDialogHelper.HonestyState.OAUTH_UNCONFIGURED) {
+            b.swMcpEnabled.isChecked = false
+            b.swMcpEnabled.isEnabled = false
+            b.swMcpEnabled.alpha = 0.45f
+        } else {
+            b.swMcpEnabled.isEnabled = true
+            b.swMcpEnabled.alpha = 1f
+            b.swMcpEnabled.isChecked = item.enabled
+            b.swMcpEnabled.setOnCheckedChangeListener { btn, checked ->
+                if (checked && honesty == McpAuthDialogHelper.HonestyState.NEEDS_TOKEN) {
+                    // Revert visually immediately until token passes real HTTP check inside dialog
                     btn.setOnCheckedChangeListener(null)
-                    btn.isChecked = !checked
+                    btn.isChecked = false
+                    onToggle(item, true) { _ ->
+                        notifyItemChanged(holder.bindingAdapterPosition)
+                    }
+                    return@setOnCheckedChangeListener
+                }
+                btn.isEnabled = false
+                onToggle(item, checked) { ok ->
+                    btn.isEnabled = true
+                    if (!ok) {
+                        btn.setOnCheckedChangeListener(null)
+                        btn.isChecked = !checked
+                        notifyItemChanged(holder.bindingAdapterPosition)
+                    }
                 }
             }
         }
