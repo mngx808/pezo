@@ -30,16 +30,18 @@ import com.pezo.agent.api.SelfDevStatus
 import com.pezo.agent.api.SelfFileDiffItem
 import com.pezo.agent.api.SelfLearningRuleItem
 import com.pezo.agent.api.SkillItem
+import com.pezo.agent.api.StmSnapshot
 import com.pezo.agent.databinding.ActivityNeuralBrainBinding
 import kotlinx.coroutines.launch
 
 /**
  * Pezo v0.7 Agent Hub:
- * 1) Interactive Neural Brain Graph (`pezo_brain.db` nodes + glowing weighted synapses)
- * 2) Self-Learning Rules (automatic & error-driven preference/lesson rules)
- * 3) Skills Hub (built-in + custom Markdown Agent Skills)
- * 4) 10-Step Continuous Autonomous Loop, Deliverables (`outputs/`) & Brain Backup
- * 5) Open Self-Evolution & Code Lab (index status, autonomy toggle, diff viewer, rollback, GitHub PR)
+ * 1) Interactive Neural Brain Graph (LTM — `pezo_brain.db` nodes + glowing weighted synapses)
+ * 2) Short-Term Memory (STM -> LTM auto & manual consolidation + Undo)
+ * 3) Self-Learning Rules (automatic & error-driven preference/lesson rules)
+ * 4) Skills Hub (built-in + custom Markdown Agent Skills)
+ * 5) 10-Step Continuous Autonomous Loop, Deliverables (`outputs/`) & Brain Backup
+ * 6) Open Self-Evolution & Code Lab (index status, autonomy toggle, diff viewer, rollback, GitHub PR)
  */
 class NeuralBrainActivity : AppCompatActivity() {
 
@@ -50,6 +52,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         const val TAB_SKILLS = 2
         const val TAB_SETTINGS = 3
         const val TAB_SELF_DEV = 4
+        const val TAB_STM = 5
     }
 
     internal lateinit var binding: ActivityNeuralBrainBinding
@@ -77,6 +80,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.toolbarBrain.setNavigationOnClickListener { finish() }
 
         binding.tabNeuralGraph.setOnClickListener { selectTab(TAB_GRAPH) }
+        binding.tabStm.setOnClickListener { selectTab(TAB_STM) }
         binding.tabSelfLearning.setOnClickListener { selectTab(TAB_LEARNING) }
         binding.tabSkills.setOnClickListener { selectTab(TAB_SKILLS) }
         binding.tabSettings.setOnClickListener { selectTab(TAB_SETTINGS) }
@@ -89,6 +93,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         binding.fabBrainAdd.setOnClickListener {
             when (activeTab) {
                 TAB_GRAPH -> showAddMemoryDialog()
+                TAB_STM -> showAddStmDialog()
                 TAB_LEARNING -> showAddLearningRuleDialog()
                 TAB_SKILLS -> showAddSkillDialog()
                 else -> {}
@@ -97,6 +102,7 @@ class NeuralBrainActivity : AppCompatActivity() {
 
         setupLoopAndSettingsPanel()
         setupSelfDevPanel()
+        setupStmPanel()
 
         val initialTab = intent.getIntExtra(EXTRA_INITIAL_TAB, TAB_GRAPH)
         selectTab(initialTab)
@@ -107,6 +113,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         activeTab = tab
         val tabs = listOf(
             binding.tabNeuralGraph to TAB_GRAPH,
+            binding.tabStm to TAB_STM,
             binding.tabSelfLearning to TAB_LEARNING,
             binding.tabSkills to TAB_SKILLS,
             binding.tabSettings to TAB_SETTINGS,
@@ -116,10 +123,10 @@ class NeuralBrainActivity : AppCompatActivity() {
             val active = idx == tab
             if (active) {
                 tv.setBackgroundResource(
-                    if (idx == TAB_LEARNING) R.drawable.bg_pill_gold else R.drawable.bg_pill_teal,
+                    if (idx == TAB_LEARNING || idx == TAB_STM) R.drawable.bg_pill_gold else R.drawable.bg_pill_teal,
                 )
                 tv.setTextColor(
-                    if (idx == TAB_LEARNING) 0xFFF5B841.toInt() else 0xFF2DD4BF.toInt(),
+                    if (idx == TAB_LEARNING || idx == TAB_STM) 0xFFF5B841.toInt() else 0xFF2DD4BF.toInt(),
                 )
             } else {
                 tv.setBackgroundResource(R.drawable.bg_status_muted)
@@ -128,6 +135,7 @@ class NeuralBrainActivity : AppCompatActivity() {
         }
 
         binding.panelNeuralGraph.visibility = if (tab == TAB_GRAPH) View.VISIBLE else View.GONE
+        binding.panelStm.visibility = if (tab == TAB_STM) View.VISIBLE else View.GONE
         binding.panelSelfLearning.visibility = if (tab == TAB_LEARNING) View.VISIBLE else View.GONE
         binding.panelSkills.visibility = if (tab == TAB_SKILLS) View.VISIBLE else View.GONE
         binding.panelSettings.visibility = if (tab == TAB_SETTINGS) View.VISIBLE else View.GONE
@@ -287,9 +295,174 @@ class NeuralBrainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun setupStmPanel() {
+        binding.btnConsolidateNow.setOnClickListener {
+            binding.btnConsolidateNow.isEnabled = false
+            lifecycleScope.launch {
+                runCatching { app.api.consolidateStm("manual") }
+                    .onSuccess { rep ->
+                        Toast.makeText(
+                            this@NeuralBrainActivity,
+                            "✦ تمت الفلترة: ${rep.promotedLtm} للـ LTM • ${rep.linkedSynapses} روابط • ${rep.discardedNoise} مستبعد",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        refreshAllData()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(
+                            this@NeuralBrainActivity,
+                            "فشل الفلترة: ${err.message}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                binding.btnConsolidateNow.isEnabled = true
+            }
+        }
+    }
+
+    private fun showAddStmDialog() {
+        val etContent = styledInput("Short-term observation / note")
+        val etKind = styledInput("Kind (e.g. observation, workflow, bug)").apply { setText("observation") }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Add Short-Term Memory (STM)")
+            .setView(styledDialogContainer(etContent, etKind))
+            .setPositiveButton("Save") { _, _ ->
+                val content = etContent.text.toString().trim()
+                if (content.isEmpty()) return@setPositiveButton
+                val kind = etKind.text.toString().trim().ifEmpty { "observation" }
+                lifecycleScope.launch {
+                    runCatching { app.api.addStmItem(content = content, mode = "learn", kind = kind) }
+                        .onSuccess { refreshAllData() }
+                        .onFailure { err ->
+                            Toast.makeText(this@NeuralBrainActivity, "Save failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun stmHintView(msg: String): TextView = TextView(this).apply {
+        text = msg
+        setTextColor(0xFF9CA3B8.toInt())
+        textSize = 12.5f
+    }
+
+    private fun renderStm(snapshot: StmSnapshot?) {
+        val pending = snapshot?.pendingCount ?: 0
+        val cap = snapshot?.capacityThreshold ?: 12
+        binding.tabStm.text = "STM ($pending)"
+        binding.tvStmStatus.text =
+            "Pending: $pending / $cap • Auto-consolidates at $cap items or 5m idle"
+
+        val itemsBox = binding.llStmItems
+        itemsBox.removeAllViews()
+        val items = snapshot?.items.orEmpty()
+        if (items.isEmpty()) {
+            itemsBox.addView(stmHintView("لا توجد ملاحظات معلقة في الذاكرة قصيرة المدى حالياً."))
+        } else {
+            val dp = resources.displayMetrics.density
+            for (item in items) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = (8 * dp).toInt() }
+                }
+                val textCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                textCol.addView(TextView(this).apply {
+                    text = item.content
+                    setTextColor(0xFFF8FAFC.toInt())
+                    textSize = 13f
+                })
+                textCol.addView(TextView(this).apply {
+                    text = "${item.mode}/${item.kind} • importance ${"%.2f".format(item.importance)}"
+                    setTextColor(0xFF9CA3B8.toInt())
+                    textSize = 11f
+                })
+                val delBtn = TextView(this).apply {
+                    text = "✕"
+                    setTextColor(0xFFF87171.toInt())
+                    textSize = 14f
+                    setPadding((10 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
+                    setOnClickListener {
+                        lifecycleScope.launch {
+                            runCatching { app.api.deleteStmItem(item.id) }
+                                .onSuccess { refreshAllData() }
+                        }
+                    }
+                }
+                card.addView(textCol)
+                card.addView(delBtn)
+                itemsBox.addView(card)
+            }
+        }
+
+        val batchesBox = binding.llConsolidationBatches
+        batchesBox.removeAllViews()
+        val batches = snapshot?.batches.orEmpty()
+        if (batches.isEmpty()) {
+            batchesBox.addView(stmHintView("لا توجد عمليات فلترة سابقة بعد."))
+        } else {
+            val dp = resources.displayMetrics.density
+            for (batch in batches) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_card)
+                    setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = (8 * dp).toInt() }
+                }
+                val info = TextView(this).apply {
+                    text = "✦ ${batch.summary}\n(${batch.triggerKind} • ${if (batch.undone) "UNDONE" else "Active"})"
+                    setTextColor(0xFFCBD5E1.toInt())
+                    textSize = 12f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                card.addView(info)
+                if (!batch.undone) {
+                    val undoBtn = TextView(this).apply {
+                        text = "تراجع"
+                        setTextColor(0xFFF5B841.toInt())
+                        textSize = 12f
+                        setTypeface(null, Typeface.BOLD)
+                        setBackgroundResource(R.drawable.bg_pill_gold)
+                        setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                        setOnClickListener {
+                            lifecycleScope.launch {
+                                runCatching { app.api.undoConsolidation(batch.batchId) }
+                                    .onSuccess { restored ->
+                                        Toast.makeText(
+                                            this@NeuralBrainActivity,
+                                            "↩️ استرجاع $restored عناصر للـ STM",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        refreshAllData()
+                                    }
+                            }
+                        }
+                    }
+                    card.addView(undoBtn)
+                }
+                batchesBox.addView(card)
+            }
+        }
+    }
+
     private fun refreshAllData() {
         lifecycleScope.launch {
             val graph = runCatching { app.api.getMemoryGraph() }.getOrNull()
+            val stm = runCatching { app.api.listStm("pending") }.getOrNull()
             val rules = runCatching { app.api.listLearningRules() }.getOrDefault(emptyList())
             val skills = runCatching { app.api.listSkills() }.getOrDefault(emptyList())
             val loop = runCatching { app.api.getLoopStatus() }.getOrNull()
@@ -301,6 +474,7 @@ class NeuralBrainActivity : AppCompatActivity() {
             } else {
                 binding.tvBrainStats.text = "Core offline — showing local hub"
             }
+            renderStm(stm)
             renderLearningRules(rules)
             renderSkills(skills)
             renderSelfDev(selfStatus, selfDiffs)

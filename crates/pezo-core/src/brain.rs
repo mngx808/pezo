@@ -282,6 +282,32 @@ impl Brain {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS stm_items (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'chat',
+                kind TEXT NOT NULL DEFAULT 'observation',
+                content TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                importance REAL NOT NULL DEFAULT 0.65,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_stm_status_created ON stm_items(status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS consolidation_batches (
+                id TEXT PRIMARY KEY,
+                trigger_kind TEXT NOT NULL,
+                promoted_node_ids_json TEXT NOT NULL DEFAULT '[]',
+                promoted_synapse_ids_json TEXT NOT NULL DEFAULT '[]',
+                discarded_stm_ids_json TEXT NOT NULL DEFAULT '[]',
+                snapshot_stm_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                undone INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )?;
 
@@ -1731,3 +1757,430 @@ fn row_to_learning_rule(r: &rusqlite::Row<'_>) -> rusqlite::Result<SelfLearningR
         updated_at: r.get(8)?,
     })
 }
+
+/// Short-Term Memory (STM) observation waiting for consolidation into Long-Term Memory (LTM).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StmItem {
+    pub id: String,
+    pub session_id: String,
+    pub mode: String,
+    pub kind: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub importance: f64,
+    pub status: String, // "pending" | "consolidated" | "discarded"
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsolidationReport {
+    pub batch_id: String,
+    pub trigger_kind: String,
+    pub processed_stm: usize,
+    pub promoted_ltm: usize,
+    pub linked_synapses: usize,
+    pub discarded_noise: usize,
+    pub summary: String,
+    pub promoted_titles: Vec<String>,
+    pub created_at: String,
+    pub undone: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoConsolidationResult {
+    pub batch_id: String,
+    pub restored_stm: usize,
+    pub removed_ltm_nodes: usize,
+    pub already_undone: bool,
+}
+
+impl Brain {
+    pub fn add_stm_item(
+        &self,
+        session_id: &str,
+        mode: &str,
+        kind: &str,
+        content: &str,
+        tags: Vec<String>,
+        importance: f64,
+    ) -> Result<StmItem> {
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4().to_string();
+        let clean = content.trim().to_string();
+        let tags_json = serde_json::to_string(&tags)?;
+        let imp = importance.clamp(0.1, 10.0);
+
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        conn.execute(
+            "INSERT INTO stm_items (id, session_id, mode, kind, content, tags_json, importance, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+            params![id, session_id, mode, kind, clean, tags_json, imp, now],
+        )?;
+
+        Ok(StmItem {
+            id,
+            session_id: session_id.to_string(),
+            mode: mode.to_string(),
+            kind: kind.to_string(),
+            content: clean,
+            tags,
+            importance: imp,
+            status: "pending".into(),
+            created_at: now,
+        })
+    }
+
+    pub fn pending_stm_count(&self) -> Result<usize> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM stm_items WHERE status = 'pending'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn list_stm_items(&self, status: Option<&str>, limit: usize) -> Result<Vec<StmItem>> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let cap = limit.clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(st) = status {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, mode, kind, content, tags_json, importance, status, created_at
+                 FROM stm_items WHERE status = ?1 ORDER BY created_at DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![st, cap], row_to_stm)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, mode, kind, content, tags_json, importance, status, created_at
+                 FROM stm_items ORDER BY created_at DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![cap], row_to_stm)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn delete_stm_item(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let n = conn.execute("DELETE FROM stm_items WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// Promotes valuable pending STM observations into Long-Term Memory (`nodes` + `synapses`),
+    /// discards low-signal noise, and records a reversible batch for 1-tap Undo.
+    pub fn consolidate_stm(&self, trigger_kind: &str) -> Result<ConsolidationReport> {
+        let pending = self.list_stm_items(Some("pending"), 200)?;
+        let now = Utc::now().to_rfc3339();
+        let batch_id = Uuid::new_v4().to_string();
+
+        if pending.is_empty() {
+            return Ok(ConsolidationReport {
+                batch_id,
+                trigger_kind: trigger_kind.to_string(),
+                processed_stm: 0,
+                promoted_ltm: 0,
+                linked_synapses: 0,
+                discarded_noise: 0,
+                summary: "الذاكرة قصيرة المدى فارغة حالياً — لا توجد عناصر للفلترة.".into(),
+                promoted_titles: Vec::new(),
+                created_at: now,
+                undone: false,
+            });
+        }
+
+        let existing_ltm = self.list_nodes(None, 250)?;
+        let mut promoted_node_ids = Vec::new();
+        let mut promoted_synapse_ids = Vec::new();
+        let mut discarded_stm_ids = Vec::new();
+        let mut promoted_titles = Vec::new();
+        let mut seen_norm: HashSet<String> = HashSet::new();
+
+        for item in &pending {
+            let trimmed = item.content.trim();
+            let norm = trimmed.to_lowercase();
+            let is_noise = is_stm_noise(&norm) || !seen_norm.insert(norm.clone());
+
+            if is_noise {
+                discarded_stm_ids.push(item.id.clone());
+                let conn = self.conn.lock().expect("brain mutex poisoned");
+                conn.execute(
+                    "UPDATE stm_items SET status = 'discarded' WHERE id = ?1",
+                    params![item.id],
+                )?;
+                continue;
+            }
+
+            let title: String = trimmed
+                .lines()
+                .next()
+                .unwrap_or(trimmed)
+                .chars()
+                .take(54)
+                .collect();
+
+            // Merge into existing LTM node if matching title exists, else promote new LTM node
+            if let Some(existing) = existing_ltm
+                .iter()
+                .find(|n| n.title.eq_ignore_ascii_case(&title))
+            {
+                let merged = if existing.content.contains(trimmed) {
+                    existing.content.clone()
+                } else {
+                    format!("{}\n• {}", existing.content, trimmed)
+                };
+                let _ = self.update_node(
+                    &existing.id,
+                    None,
+                    Some(&merged),
+                    Some((existing.importance + 0.25).min(5.0)),
+                );
+                promoted_titles.push(existing.title.clone());
+            } else {
+                let mut tags = item.tags.clone();
+                if !tags.iter().any(|t| t == "ltm") {
+                    tags.push("ltm".into());
+                }
+                if !item.mode.is_empty() && !tags.iter().any(|t| t == &item.mode) {
+                    tags.push(item.mode.clone());
+                }
+                let node = self.add_node(NewNode {
+                    kind: if item.kind == "observation" {
+                        "learning".into()
+                    } else {
+                        item.kind.clone()
+                    },
+                    title: title.clone(),
+                    content: trimmed.to_string(),
+                    tags,
+                    importance: (item.importance + 0.6).clamp(1.0, 5.0),
+                })?;
+                promoted_node_ids.push(node.id.clone());
+                promoted_titles.push(node.title);
+            }
+
+            let conn = self.conn.lock().expect("brain mutex poisoned");
+            conn.execute(
+                "UPDATE stm_items SET status = 'consolidated' WHERE id = ?1",
+                params![item.id],
+            )?;
+        }
+
+        // Link newly promoted LTM nodes sequentially so spreading activation connects the batch
+        for pair in promoted_node_ids.windows(2) {
+            if let Ok(syn) = self.upsert_synapse(&pair[0], &pair[1], "consolidated_with", 0.78) {
+                promoted_synapse_ids.push(syn.id);
+            }
+        }
+
+        let summary = format!(
+            "تمت فلترة {} عنصر من الذاكرة قصيرة المدى → ترقية {} للذاكرة طويلة المدى وربط {} تشابك (وتجاهل {} ضوضاء).",
+            pending.len(),
+            promoted_titles.len(),
+            promoted_synapse_ids.len(),
+            discarded_stm_ids.len()
+        );
+
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        conn.execute(
+            "INSERT INTO consolidation_batches
+             (id, trigger_kind, promoted_node_ids_json, promoted_synapse_ids_json, discarded_stm_ids_json, snapshot_stm_json, summary, created_at, undone)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                batch_id,
+                trigger_kind,
+                serde_json::to_string(&promoted_node_ids)?,
+                serde_json::to_string(&promoted_synapse_ids)?,
+                serde_json::to_string(&discarded_stm_ids)?,
+                serde_json::to_string(&pending)?,
+                summary,
+                now,
+            ],
+        )?;
+
+        Ok(ConsolidationReport {
+            batch_id,
+            trigger_kind: trigger_kind.to_string(),
+            processed_stm: pending.len(),
+            promoted_ltm: promoted_titles.len(),
+            linked_synapses: promoted_synapse_ids.len(),
+            discarded_noise: discarded_stm_ids.len(),
+            summary,
+            promoted_titles,
+            created_at: now,
+            undone: false,
+        })
+    }
+
+    /// Reverts a consolidation batch: restores STM items to `pending` and deletes newly promoted LTM nodes.
+    pub fn undo_consolidation(&self, batch_id: &str) -> Result<UndoConsolidationResult> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let row: Option<(String, String, i64)> = conn
+            .query_row(
+                "SELECT promoted_node_ids_json, snapshot_stm_json, undone FROM consolidation_batches WHERE id = ?1",
+                params![batch_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        let Some((nodes_json, snap_json, undone_flag)) = row else {
+            return Err(PezoError::Tool(format!(
+                "Consolidation batch '{batch_id}' not found"
+            )));
+        };
+
+        if undone_flag != 0 {
+            return Ok(UndoConsolidationResult {
+                batch_id: batch_id.to_string(),
+                restored_stm: 0,
+                removed_ltm_nodes: 0,
+                already_undone: true,
+            });
+        }
+
+        let node_ids: Vec<String> = serde_json::from_str(&nodes_json).unwrap_or_default();
+        let snap_items: Vec<StmItem> = serde_json::from_str(&snap_json).unwrap_or_default();
+
+        let mut removed_ltm = 0usize;
+        for nid in &node_ids {
+            removed_ltm += conn.execute("DELETE FROM nodes WHERE id = ?1", params![nid])?;
+        }
+
+        let mut restored_stm = 0usize;
+        for item in &snap_items {
+            let updated = conn.execute(
+                "UPDATE stm_items SET status = 'pending' WHERE id = ?1",
+                params![item.id],
+            )?;
+            if updated == 0 {
+                let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "INSERT OR REPLACE INTO stm_items (id, session_id, mode, kind, content, tags_json, importance, status, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                    params![item.id, item.session_id, item.mode, item.kind, item.content, tags_json, item.importance, item.created_at],
+                )?;
+            }
+            restored_stm += 1;
+        }
+
+        conn.execute(
+            "UPDATE consolidation_batches SET undone = 1 WHERE id = ?1",
+            params![batch_id],
+        )?;
+
+        Ok(UndoConsolidationResult {
+            batch_id: batch_id.to_string(),
+            restored_stm,
+            removed_ltm_nodes: removed_ltm,
+            already_undone: false,
+        })
+    }
+
+    pub fn list_consolidation_batches(&self, limit: usize) -> Result<Vec<ConsolidationReport>> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let cap = limit.clamp(1, 50) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT id, trigger_kind, promoted_node_ids_json, promoted_synapse_ids_json, discarded_stm_ids_json, snapshot_stm_json, summary, created_at, undone
+             FROM consolidation_batches ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![cap], |r| {
+            let nodes_j: String = r.get(2)?;
+            let syn_j: String = r.get(3)?;
+            let disc_j: String = r.get(4)?;
+            let snap_j: String = r.get(5)?;
+            let undone: i64 = r.get(8)?;
+            let nodes: Vec<String> = serde_json::from_str(&nodes_j).unwrap_or_default();
+            let syns: Vec<String> = serde_json::from_str(&syn_j).unwrap_or_default();
+            let disc: Vec<String> = serde_json::from_str(&disc_j).unwrap_or_default();
+            let snaps: Vec<StmItem> = serde_json::from_str(&snap_j).unwrap_or_default();
+            Ok(ConsolidationReport {
+                batch_id: r.get(0)?,
+                trigger_kind: r.get(1)?,
+                processed_stm: snaps.len(),
+                promoted_ltm: nodes.len(),
+                linked_synapses: syns.len(),
+                discarded_noise: disc.len(),
+                summary: r.get(6)?,
+                promoted_titles: Vec::new(),
+                created_at: r.get(7)?,
+                undone: undone != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+fn row_to_stm(r: &rusqlite::Row<'_>) -> rusqlite::Result<StmItem> {
+    let tags_json: String = r.get(5)?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    Ok(StmItem {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        mode: r.get(2)?,
+        kind: r.get(3)?,
+        content: r.get(4)?,
+        tags,
+        importance: r.get(6)?,
+        status: r.get(7)?,
+        created_at: r.get(8)?,
+    })
+}
+
+fn is_stm_noise(norm: &str) -> bool {
+    if norm.chars().count() < 12 {
+        return true;
+    }
+    const NOISE: &[&str] = &[
+        "ok", "okay", "thanks", "thank you", "hi", "hello", "تمام", "ماشي", "شكراً", "شكرا", "أهلاً", "اهلا",
+    ];
+    NOISE.iter().any(|n| norm == *n)
+}
+
+#[cfg(test)]
+mod stm_ltm_tests {
+    use super::*;
+
+    #[test]
+    fn stm_consolidates_into_ltm_and_undoes_cleanly() {
+        let brain = Brain::open_in_memory().unwrap();
+        for i in 1..=10 {
+            brain
+                .add_stm_item(
+                    "s1",
+                    "learn",
+                    "observation",
+                    &format!("Learned workflow step #{i}: render SVG diagrams cleanly offline"),
+                    vec!["svg".into()],
+                    0.8,
+                )
+                .unwrap();
+        }
+        // Add 2 noise items -> total 12 pending items
+        brain.add_stm_item("s1", "chat", "observation", "ok", vec![], 0.2).unwrap();
+        brain.add_stm_item("s1", "chat", "observation", "تمام", vec![], 0.2).unwrap();
+
+        assert_eq!(brain.pending_stm_count().unwrap(), 12);
+
+        let report = brain.consolidate_stm("capacity_auto").unwrap();
+        assert_eq!(report.processed_stm, 12);
+        assert_eq!(report.promoted_ltm, 10);
+        assert_eq!(report.discarded_noise, 2);
+        assert!(report.linked_synapses >= 9);
+        assert_eq!(brain.pending_stm_count().unwrap(), 0);
+
+        let undo = brain.undo_consolidation(&report.batch_id).unwrap();
+        assert_eq!(undo.restored_stm, 12);
+        assert_eq!(undo.removed_ltm_nodes, 10);
+        assert_eq!(brain.pending_stm_count().unwrap(), 12);
+    }
+}
+

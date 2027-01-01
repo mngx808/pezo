@@ -160,7 +160,7 @@ class UiVisualQaTest {
                     thinking = "1) Read Q4_Report.pdf + Vision scan of ui_mockup.png.\n2) Auto-extracted self-learning rule: concise Egyptian Arabic.\n3) Synthesized concise summary.",
                     modelMeta = "OPENROUTER • Claude Sonnet 4 • 2 MCP tools",
                     toolsUsed = listOf("Read PDF", "Vision", "Auto-Learned"),
-                    mode = PezoMode.WORK,
+                    mode = PezoMode.TASKS,
                     thinkingExpanded = true,
                 ),
             ),
@@ -443,5 +443,76 @@ class UiVisualQaTest {
         assertTrue("Brain toolbar overlaps status bar on Self-Dev tab! top=${toolbarBounds[1]}", toolbarBounds[1] >= STATUS_BAR_H)
         assertTrue("Self-Dev tab overlaps status bar! top=${selfDevTabBounds[1]}", selfDevTabBounds[1] >= STATUS_BAR_H)
         renderWithSystemBars(brainRoot, "10_self_dev_tab.png")
+    }
+
+    @Test
+    fun renderAndVerify10MilestonesABCScreens() {
+        // 1) MainActivity 4-Mode Bar RTL order & live UiConfig
+        val mainCtrl = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val main = mainCtrl.get()
+        main.selectMode(PezoMode.PLAN)
+        val mainRoot = simulateInsetsAndLayout(main)
+        val chatB = viewBoundsInRoot(main.binding.btnModeChat, mainRoot)
+        val learnB = viewBoundsInRoot(main.binding.btnModeLearn, mainRoot)
+        val planB = viewBoundsInRoot(main.binding.btnModePlan, mainRoot)
+        val tasksB = viewBoundsInRoot(main.binding.btnModeTasks, mainRoot)
+        val composerB = viewBoundsInRoot(main.binding.composerCard, mainRoot)
+        // RTL order: Tasks (leftmost) -> Plan -> Learn -> Chat (rightmost)
+        assertTrue("RTL order failed: tasks.left=${tasksB[0]} plan.left=${planB[0]}", tasksB[0] < planB[0])
+        assertTrue("RTL order failed: plan.left=${planB[0]} learn.left=${learnB[0]}", planB[0] < learnB[0])
+        assertTrue("RTL order failed: learn.left=${learnB[0]} chat.left=${chatB[0]}", learnB[0] < chatB[0])
+        assertTrue("4-Mode bar overlaps composer! modeBottom=${chatB[3]} composerTop=${composerB[1]}", chatB[3] <= composerB[1] + 4)
+
+        // Live UI config updates font scale & mode bar visibility immediately without rebuild
+        main.applyUiConfig(
+            com.pezo.agent.api.UiConfigItem(
+                themePreset = "emerald",
+                accentColor = "#2DD4BF",
+                bgColor = "#071312",
+                surfaceColor = "#0E201E",
+                fontScale = 1.15f,
+                density = "compact",
+                showMcpStrip = true,
+                showModeBar = false,
+                revision = 2L,
+            ),
+        )
+        assertTrue("Mode bar should hide when showModeBar=false", main.binding.llModeSwitcherBar.visibility == View.GONE)
+
+        // 2) NeuralBrainActivity STM Tab
+        val brainCtrl = Robolectric.buildActivity(NeuralBrainActivity::class.java).create().start().visible()
+        val brain = brainCtrl.get()
+        brain.selectTab(NeuralBrainActivity.TAB_STM)
+        val brainRoot = simulateInsetsAndLayout(brain)
+        val stmBtnBounds = viewBoundsInRoot(brain.binding.btnConsolidateNow, brainRoot)
+        assertTrue("STM Consolidate button overlaps status bar! top=${stmBtnBounds[1]}", stmBtnBounds[1] >= STATUS_BAR_H)
+        assertTrue("STM panel must be visible", brain.binding.panelStm.visibility == View.VISIBLE)
+
+        // 3) TerminalActivity (Local + SSH + CLI Manager)
+        val termCtrl = Robolectric.buildActivity(TerminalActivity::class.java).create().start().visible()
+        val term = termCtrl.get()
+        val termRoot = simulateInsetsAndLayout(term)
+        val termToolbarB = viewBoundsInRoot(term.binding.toolbarTerminal, termRoot)
+        val termRunB = viewBoundsInRoot(term.binding.btnTermRun, termRoot)
+        assertTrue("Terminal toolbar overlaps status bar! top=${termToolbarB[1]}", termToolbarB[1] >= STATUS_BAR_H)
+        assertTrue("Terminal Run button trapped behind nav bar! bottom=${termRunB[3]}", termRunB[3] <= SCREEN_H - NAV_BAR_H)
+        term.selectTab(TerminalActivity.TAB_CLI)
+        assertTrue("CLI Manager panel must be visible", term.binding.panelTermCli.visibility == View.VISIBLE)
+
+        // 4) BrowserActivity (Shared Browser + Take Control Banner + Localhost Guard)
+        assertTrue("Browser must block 127.0.0.1:7420", BrowserActivity.isBlockedUrl("http://127.0.0.1:7420/health"))
+        assertTrue("Browser must block localhost", BrowserActivity.isBlockedUrl("http://localhost:7420/keys"))
+        assertTrue("Browser must block file://", BrowserActivity.isBlockedUrl("file:///etc/hosts"))
+        assertTrue("Browser must allow public HTTPS", !BrowserActivity.isBlockedUrl("https://example.com"))
+
+        val browserCtrl = Robolectric.buildActivity(BrowserActivity::class.java).create().start().visible()
+        val browser = browserCtrl.get()
+        browser.showAgentControlBanner(true, "read_dom")
+        val browserRoot = simulateInsetsAndLayout(browser)
+        val browserToolbarB = viewBoundsInRoot(browser.binding.toolbarBrowser, browserRoot)
+        val takeCtrlB = viewBoundsInRoot(browser.binding.btnTakeControl, browserRoot)
+        assertTrue("Browser toolbar overlaps status bar! top=${browserToolbarB[1]}", browserToolbarB[1] >= STATUS_BAR_H)
+        assertTrue("Take Control banner overlaps status bar! top=${takeCtrlB[1]}", takeCtrlB[1] >= STATUS_BAR_H)
+        assertTrue("Take Control banner must be visible when agent drives browser", browser.binding.bannerAgentControl.visibility == View.VISIBLE)
     }
 }

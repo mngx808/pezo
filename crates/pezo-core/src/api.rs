@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -16,14 +16,18 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 use crate::agent::{AgentEngine, ChatAttachment, ChatOptions};
+use crate::app_control::{AppControlManager, CustomProviderConfig, UiConfigPatch, UiNavigationAction};
 use crate::brain::NewNode;
+use crate::browser_bridge::{BrowserBridge, BrowserCommand, BrowserCommandResult};
+use crate::cli_bridge::CliProviderBridge;
 use crate::error::PezoError;
-use crate::llm::{curated_model_presets, LlmOverride, ProviderKind, ThinkingEffort};
+use crate::llm::{curated_model_presets, LlmOverride, ModelPreset, ProviderKind, ThinkingEffort};
 use crate::mcp_catalog::{CatalogSearchQuery, CustomMcpSpec};
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::ApprovalPolicy;
 use crate::secrets::{sha256_hex, SecretVault};
 use crate::self_dev::SelfDevManager;
+use crate::ssh::{SshManager, SshServerProfile};
 use crate::state::PortableState;
 use crate::telegram::TelegramBot;
 use crate::tools::ToolCall;
@@ -35,6 +39,10 @@ use crate::PezoRuntime;
 pub struct AppState {
     pub engine: Arc<AgentEngine>,
     pub self_dev: Arc<SelfDevManager>,
+    pub app_control: Arc<AppControlManager>,
+    pub ssh: Arc<SshManager>,
+    pub cli_bridge: Arc<CliProviderBridge>,
+    pub browser: Arc<BrowserBridge>,
     pub mcp: Arc<McpSandboxManager>,
     pub voice: Arc<VoiceEngine>,
     pub web: Arc<WebFetcher>,
@@ -49,6 +57,10 @@ pub fn build_router_from_runtime(runtime: &PezoRuntime) -> Router {
     let state = AppState {
         engine: runtime.engine.clone(),
         self_dev: runtime.self_dev.clone(),
+        app_control: runtime.app_control.clone(),
+        ssh: runtime.ssh.clone(),
+        cli_bridge: runtime.cli_bridge.clone(),
+        browser: runtime.browser.clone(),
         mcp: runtime.mcp.clone(),
         voice: runtime.voice.clone(),
         web: runtime.web.clone(),
@@ -133,7 +145,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
         .route("/api/v1/sync/bundle", get(export_sync_bundle).post(import_sync_bundle))
         // ---------------------------------------------------------------------
-        // v0.5 Live Model Pulse, Chat Sessions & Archive, Neural Graph, Self-Learning & Skills
+        // Live Model Pulse, Chat Sessions & Archive, Neural Graph, Self-Learning & Skills
         // ---------------------------------------------------------------------
         .route("/models/pulse", get(pulse_live_models).post(pulse_live_models))
         .route("/api/v1/models/pulse", get(pulse_live_models).post(pulse_live_models))
@@ -149,7 +161,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/loop/status", get(get_loop_status))
         .route("/api/v1/loop/status", get(get_loop_status))
         // ---------------------------------------------------------------------
-        // v0.7 Open Self-Understanding, Self-Modification & GitHub PR Publishing
+        // Layer-2 Self-Understanding, Self-Modification & GitHub PR Publishing
         // ---------------------------------------------------------------------
         .route("/self/status", get(self_status))
         .route("/api/v1/self/status", get(self_status))
@@ -165,6 +177,40 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/v1/self/publish", post(self_publish))
         .route("/self/config", post(self_update_config).patch(self_update_config))
         .route("/api/v1/self/config", post(self_update_config).patch(self_update_config))
+        // ---------------------------------------------------------------------
+        // Milestone A: Layer-1 Live In-App Control & STM→LTM Dual Memory
+        // ---------------------------------------------------------------------
+        .route("/app/models/manage", post(app_manage_models))
+        .route("/app/ui-config", get(app_get_ui_config).post(app_update_ui_config).patch(app_update_ui_config))
+        .route("/app/guide", get(app_guide_handler))
+        .route("/app/navigate", post(app_navigate_handler))
+        .route("/memory/stm", get(list_stm_handler).post(add_stm_handler))
+        .route("/memory/stm/{id}", delete(delete_stm_handler))
+        .route("/memory/stm/consolidate", post(consolidate_stm_handler))
+        .route("/memory/stm/undo", post(undo_consolidation_handler))
+        .route("/memory/stm/idle-check", post(idle_consolidate_stm_handler))
+        // ---------------------------------------------------------------------
+        // Milestone B: Pure-Rust SSH, Terminal Exec & CLI-to-API Bridge + Thermal Guard
+        // ---------------------------------------------------------------------
+        .route("/ssh/servers", get(list_ssh_servers).post(upsert_ssh_server))
+        .route("/ssh/servers/{id}", delete(delete_ssh_server))
+        .route("/ssh/exec", post(exec_ssh_handler))
+        .route("/terminal/exec", post(terminal_exec_handler))
+        .route("/cli/tools", get(list_cli_tools))
+        .route("/cli/tools/{id}/install", post(install_cli_tool))
+        .route("/cli/tools/{id}/start", post(start_cli_tool))
+        .route("/cli/tools/{id}/stop", post(stop_cli_tool))
+        .route("/cli/tools/{id}/uninstall", post(uninstall_cli_tool))
+        .route("/cli/config", post(update_cli_config))
+        // ---------------------------------------------------------------------
+        // Milestone C: Shared Interactive Browser Bridge
+        // ---------------------------------------------------------------------
+        .route("/browser/state", get(browser_state_handler))
+        .route("/browser/command", post(browser_command_handler))
+        .route("/browser/poll", get(browser_poll_handler))
+        .route("/browser/result", post(browser_result_handler))
+        .route("/browser/take-control", post(browser_take_control_handler))
+        .route("/browser/release-control", post(browser_release_control_handler))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -178,9 +224,10 @@ pub async fn serve_runtime(runtime: &PezoRuntime, bind_addr: SocketAddr) -> crat
             "refusing to bind pezo-core API to non-loopback address {bind_addr}"
         )));
     }
+    crate::cli_bridge::spawn_thermal_guard_loop(runtime.cli_bridge.clone());
     let router = build_router_from_runtime(runtime);
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    info!(%bind_addr, "Pezo Core v0.2 localhost HTTP API listening");
+    info!(%bind_addr, "Pezo Core v0.7 localhost HTTP API listening");
 
     let mcp_for_shutdown = runtime.mcp.clone();
     axum::serve(listener, router)
@@ -1094,15 +1141,36 @@ async fn chat_message(
 }
 
 async fn list_models(State(state): State<AppState>) -> Json<Value> {
+    let mut presets = state.app_control.apply_to_presets(curated_model_presets());
+    for cli_m in state.cli_bridge.active_cli_models() {
+        if !presets.iter().any(|p| p.id.eq_ignore_ascii_case(&cli_m.id)) {
+            presets.push(ModelPreset {
+                id: cli_m.id,
+                label: cli_m.label,
+                provider: cli_m.provider,
+                supports_thinking: true,
+                badge: cli_m.badge,
+            });
+        }
+    }
     Json(json!({
-        "presets": curated_model_presets(),
+        "presets": presets,
         "providers": state.engine.llm().provider_statuses(),
         "thinking_levels": ["auto", "off", "low", "medium", "high"],
+        "registry": state.app_control.model_registry(),
     }))
 }
 
 async fn pulse_live_models(State(state): State<AppState>) -> Json<Value> {
-    let report = state.engine.llm().pulse_models().await;
+    let mut report = state.engine.llm().pulse_models().await;
+    let mut models = state.app_control.apply_to_pulse_models(report.models);
+    for cli_m in state.cli_bridge.active_cli_models() {
+        if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&cli_m.id)) {
+            models.push(cli_m);
+        }
+    }
+    report.total_models = models.len();
+    report.models = models;
     Json(serde_json::to_value(report).unwrap_or_default())
 }
 
@@ -1567,6 +1635,428 @@ async fn self_update_config(
     Ok(Json(serde_json::to_value(cfg).unwrap_or_default()))
 }
 
+// =============================================================================
+// Milestone A: Layer-1 Live In-App Control & STM→LTM Dual Memory Handlers
+// =============================================================================
+
+#[derive(Deserialize)]
+struct ManageModelsBody {
+    action: String,
+    #[serde(default)]
+    model_ids: Vec<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    custom_provider: Option<CustomProviderConfig>,
+}
+
+async fn app_manage_models(
+    State(state): State<AppState>,
+    Json(body): Json<ManageModelsBody>,
+) -> ApiResult<Json<Value>> {
+    let res = state.app_control.manage_models(
+        &body.action,
+        &body.model_ids,
+        body.provider.as_deref(),
+        body.custom_provider,
+    )?;
+    Ok(Json(res))
+}
+
+async fn app_get_ui_config(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.app_control.ui_config()).unwrap_or_default())
+}
+
+async fn app_update_ui_config(
+    State(state): State<AppState>,
+    Json(patch): Json<UiConfigPatch>,
+) -> ApiResult<Json<Value>> {
+    let cfg = state.app_control.update_ui_config(patch)?;
+    Ok(Json(serde_json::to_value(cfg).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct AppGuideQuery {
+    q: Option<String>,
+}
+
+async fn app_guide_handler(
+    State(state): State<AppState>,
+    Query(q): Query<AppGuideQuery>,
+) -> Json<Value> {
+    let entries = state.app_control.app_guide(q.q.as_deref());
+    Json(json!({ "total": entries.len(), "entries": entries }))
+}
+
+async fn app_navigate_handler(
+    State(state): State<AppState>,
+    Json(action): Json<UiNavigationAction>,
+) -> Json<Value> {
+    Json(state.app_control.queue_navigation(action))
+}
+
+#[derive(Deserialize, Default)]
+struct StmListQuery {
+    status: Option<String>,
+    #[serde(default = "default_stm_limit")]
+    limit: usize,
+}
+fn default_stm_limit() -> usize {
+    60
+}
+
+async fn list_stm_handler(
+    State(state): State<AppState>,
+    Query(q): Query<StmListQuery>,
+) -> ApiResult<Json<Value>> {
+    let items = state
+        .engine
+        .brain()
+        .list_stm_items(q.status.as_deref(), q.limit)?;
+    let pending = state.engine.brain().pending_stm_count()?;
+    let batches = state.engine.brain().list_consolidation_batches(10)?;
+    Ok(Json(json!({
+        "pending_count": pending,
+        "capacity_threshold": state.app_control.stm_capacity_threshold(),
+        "items": items,
+        "batches": batches,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AddStmBody {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default = "default_stm_mode")]
+    mode: String,
+    #[serde(default = "default_stm_kind")]
+    kind: String,
+    content: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default = "default_stm_imp")]
+    importance: f64,
+}
+fn default_stm_mode() -> String {
+    "learn".into()
+}
+fn default_stm_kind() -> String {
+    "observation".into()
+}
+fn default_stm_imp() -> f64 {
+    0.8
+}
+
+async fn add_stm_handler(
+    State(state): State<AppState>,
+    Json(body): Json<AddStmBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let item = state.engine.brain().add_stm_item(
+        &body.session_id,
+        &body.mode,
+        &body.kind,
+        &body.content,
+        body.tags,
+        body.importance,
+    )?;
+    let pending = state.engine.brain().pending_stm_count()?;
+    let threshold = state.app_control.stm_capacity_threshold();
+    let auto_report = if pending >= threshold {
+        state.engine.brain().consolidate_stm("capacity_auto").ok()
+    } else {
+        None
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "item": item,
+            "pending_count": state.engine.brain().pending_stm_count().unwrap_or(0),
+            "auto_consolidation": auto_report,
+        })),
+    ))
+}
+
+async fn delete_stm_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_stm_item(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+#[derive(Deserialize, Default)]
+struct ConsolidateBody {
+    #[serde(default = "default_manual_trigger")]
+    trigger: String,
+}
+fn default_manual_trigger() -> String {
+    "manual".into()
+}
+
+async fn consolidate_stm_handler(
+    State(state): State<AppState>,
+    body: Option<Json<ConsolidateBody>>,
+) -> ApiResult<Json<Value>> {
+    let trig = body.map(|b| b.0.trigger).unwrap_or_else(default_manual_trigger);
+    let report = state.engine.brain().consolidate_stm(&trig)?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct UndoConsolidationBody {
+    batch_id: String,
+}
+
+async fn undo_consolidation_handler(
+    State(state): State<AppState>,
+    Json(body): Json<UndoConsolidationBody>,
+) -> ApiResult<Json<Value>> {
+    let res = state.engine.brain().undo_consolidation(&body.batch_id)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct IdleCheckBody {
+    #[serde(default)]
+    idle_seconds: u64,
+    #[serde(default)]
+    session_end: bool,
+}
+
+async fn idle_consolidate_stm_handler(
+    State(state): State<AppState>,
+    body: Option<Json<IdleCheckBody>>,
+) -> ApiResult<Json<Value>> {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let pending = state.engine.brain().pending_stm_count()?;
+    if pending >= 3 && (b.session_end || b.idle_seconds >= 300) {
+        let report = state
+            .engine
+            .brain()
+            .consolidate_stm(if b.session_end { "session_end" } else { "idle_5m" })?;
+        Ok(Json(json!({ "triggered": true, "report": report })))
+    } else {
+        Ok(Json(json!({ "triggered": false, "pending_count": pending })))
+    }
+}
+
+// =============================================================================
+// Milestone B: Pure-Rust SSH, Terminal Exec & CLI-to-API Bridge Handlers
+// =============================================================================
+
+async fn list_ssh_servers(State(state): State<AppState>) -> Json<Value> {
+    let servers = state.ssh.list_summaries();
+    Json(json!({ "servers": servers }))
+}
+
+async fn upsert_ssh_server(
+    State(state): State<AppState>,
+    Json(profile): Json<SshServerProfile>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.ssh.upsert_profile(profile)?;
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(saved).unwrap_or_default())))
+}
+
+async fn delete_ssh_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.ssh.delete_profile(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+#[derive(Deserialize)]
+struct SshExecBody {
+    server_id: String,
+    command: String,
+    #[serde(default = "default_ssh_exec_timeout")]
+    timeout_secs: u64,
+}
+fn default_ssh_exec_timeout() -> u64 {
+    30
+}
+
+async fn exec_ssh_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SshExecBody>,
+) -> ApiResult<Json<Value>> {
+    let res = state
+        .ssh
+        .exec_on_saved(&body.server_id, &body.command, body.timeout_secs, &crate::safety::SafetyGate::default())
+        .await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct TerminalExecBody {
+    #[serde(default = "default_term_target")]
+    target: String, // "local" | "ssh" | "cli"
+    command: String,
+    #[serde(default)]
+    server_id: Option<String>,
+    #[serde(default)]
+    cli_id: Option<String>,
+}
+fn default_term_target() -> String {
+    "local".into()
+}
+
+async fn terminal_exec_handler(
+    State(state): State<AppState>,
+    Json(body): Json<TerminalExecBody>,
+) -> ApiResult<Json<Value>> {
+    match body.target.trim().to_lowercase().as_str() {
+        "ssh" => {
+            let sid = body.server_id.as_deref().ok_or_else(|| {
+                PezoError::Tool("server_id is required when target='ssh'".into())
+            })?;
+            let res = state
+                .ssh
+                .exec_on_saved(sid, &body.command, 30, &crate::safety::SafetyGate::default())
+                .await?;
+            Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+        }
+        "cli" => {
+            let cid = body.cli_id.as_deref().unwrap_or("opencode");
+            let call = ToolCall::CliBridgeExec {
+                cli_id: cid.to_string(),
+                prompt_or_command: body.command.clone(),
+            };
+            let out = state
+                .engine
+                .execute_tool_direct(&call, &ApprovalPolicy::PersistAndPause)
+                .await?;
+            Ok(Json(serde_json::to_value(out).unwrap_or_default()))
+        }
+        _ => {
+            let call = ToolCall::RunShell {
+                command: body.command.clone(),
+            };
+            let out = state
+                .engine
+                .execute_tool_direct(&call, &ApprovalPolicy::PersistAndPause)
+                .await?;
+            Ok(Json(serde_json::to_value(out).unwrap_or_default()))
+        }
+    }
+}
+
+async fn list_cli_tools(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "tools": state.cli_bridge.list_tools(),
+        "config": state.cli_bridge.config(),
+        "active_count": state.cli_bridge.active_count(),
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct CliInstallBody {
+    download_url: Option<String>,
+    expected_sha256: Option<String>,
+}
+
+async fn install_cli_tool(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CliInstallBody>>,
+) -> ApiResult<Json<Value>> {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let res = state
+        .cli_bridge
+        .install_tool(&id, b.download_url.as_deref(), b.expected_sha256.as_deref())
+        .await?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize, Default)]
+struct CliStartBody {
+    api_base_url: Option<String>,
+    remote_ssh_server_id: Option<String>,
+}
+
+async fn start_cli_tool(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CliStartBody>>,
+) -> ApiResult<Json<Value>> {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let res = state
+        .cli_bridge
+        .start_tool(&id, b.api_base_url.as_deref(), b.remote_ssh_server_id.as_deref())?;
+    Ok(Json(res))
+}
+
+async fn stop_cli_tool(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let stopped = state.cli_bridge.stop_tool(&id)?;
+    Ok(Json(json!({ "id": id, "stopped": stopped })))
+}
+
+async fn uninstall_cli_tool(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let removed = state.cli_bridge.uninstall_tool(&id)?;
+    Ok(Json(json!({ "id": id, "uninstalled": removed })))
+}
+
+#[derive(Deserialize, Default)]
+struct CliConfigBody {
+    idle_timeout_secs: Option<u64>,
+    max_active_cli: Option<usize>,
+}
+
+async fn update_cli_config(
+    State(state): State<AppState>,
+    Json(body): Json<CliConfigBody>,
+) -> ApiResult<Json<Value>> {
+    let cfg = state
+        .cli_bridge
+        .update_config(body.idle_timeout_secs, body.max_active_cli)?;
+    Ok(Json(serde_json::to_value(cfg).unwrap_or_default()))
+}
+
+// =============================================================================
+// Milestone C: Shared Interactive Browser Bridge Handlers
+// =============================================================================
+
+async fn browser_state_handler(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.browser.state()).unwrap_or_default())
+}
+
+async fn browser_command_handler(
+    State(state): State<AppState>,
+    Json(cmd): Json<BrowserCommand>,
+) -> ApiResult<Json<Value>> {
+    let res = state.browser.dispatch(cmd, 5_000).await?;
+    Ok(Json(res))
+}
+
+async fn browser_poll_handler(State(state): State<AppState>) -> Json<Value> {
+    let next = state.browser.poll_next();
+    Json(json!({ "command": next }))
+}
+
+async fn browser_result_handler(
+    State(state): State<AppState>,
+    Json(res): Json<BrowserCommandResult>,
+) -> Json<Value> {
+    state.browser.submit_result(res);
+    Json(json!({ "ok": true }))
+}
+
+async fn browser_take_control_handler(State(state): State<AppState>) -> Json<Value> {
+    let st = state.browser.take_control();
+    Json(serde_json::to_value(st).unwrap_or_default())
+}
+
+async fn browser_release_control_handler(State(state): State<AppState>) -> Json<Value> {
+    state.browser.release_user_control();
+    Json(serde_json::to_value(state.browser.state()).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1645,6 +2135,10 @@ mod tests {
             cfg.self_source_dir.clone(),
             cfg.github_repo.clone(),
         ));
+        let app_control = Arc::new(AppControlManager::new(dir.path()));
+        let ssh = Arc::new(SshManager::new(dir.path()));
+        let cli_bridge = Arc::new(CliProviderBridge::new(dir.path()));
+        let browser = Arc::new(BrowserBridge::new());
         let engine = Arc::new(
             AgentEngine::new(
                 Brain::open(&cfg.db_path).unwrap(),
@@ -1655,6 +2149,10 @@ mod tests {
                 SafetyGate::default(),
             )
             .with_self_dev(self_dev.clone())
+            .with_app_control(app_control.clone())
+            .with_ssh(ssh.clone())
+            .with_cli_bridge(cli_bridge.clone())
+            .with_browser(browser.clone())
             .with_mcp(mcp.clone())
             .with_web(web.clone())
             .with_telegram(telegram.clone()),
@@ -1662,6 +2160,10 @@ mod tests {
         let app = build_router_with_state(AppState {
             engine,
             self_dev,
+            app_control,
+            ssh,
+            cli_bridge,
+            browser,
             mcp,
             voice,
             web,

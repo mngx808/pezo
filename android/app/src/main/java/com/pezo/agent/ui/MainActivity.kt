@@ -28,9 +28,12 @@ import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.api.ChatAttachmentPayload
 import com.pezo.agent.api.ChatSessionItem
+import com.pezo.agent.api.ConsolidationReportItem
 import com.pezo.agent.api.McpServerItem
 import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
+import com.pezo.agent.api.UiConfigItem
+import com.pezo.agent.api.UiNavigationActionItem
 import com.pezo.agent.databinding.ActivityMainBinding
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.voice.AndroidSpeechTranscriber
@@ -195,6 +198,7 @@ class MainActivity : AppCompatActivity() {
             refreshHealthAndActiveMcps()
         }
         refreshDrawerSessions()
+        syncAndApplyUiConfig()
     }
 
     override fun onDestroy() {
@@ -225,6 +229,7 @@ class MainActivity : AppCompatActivity() {
             restoreSessionMessagesIfNeeded()
             refreshHealthAndActiveMcps()
             refreshDrawerSessions()
+            syncAndApplyUiConfig()
             if (app.keyStore.hasAnyLlmKey()) {
                 runModelPulse(force = true)
             }
@@ -269,6 +274,8 @@ class MainActivity : AppCompatActivity() {
             onReadAloud = { msg -> speakReply(msg) },
             onApprove = { id -> handleApproval(id, true) },
             onReject = { id -> handleApproval(id, false) },
+            onUndoConsolidation = { batchId -> handleUndoConsolidation(batchId) },
+            onExecutePlanInTasks = { plan -> executePlanInTasks(plan) },
         )
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.rvChat.adapter = adapter
@@ -419,6 +426,14 @@ class MainActivity : AppCompatActivity() {
                     .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SELF_DEV),
             )
         }
+        binding.navTerminal.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, TerminalActivity::class.java))
+        }
+        binding.navBrowser.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, BrowserActivity::class.java))
+        }
         binding.navMcpStore.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             startActivity(Intent(this, McpSettingsActivity::class.java))
@@ -427,6 +442,12 @@ class MainActivity : AppCompatActivity() {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
         }
+
+        // RTL 4-Mode Switcher Bar above composer: الدردشة | التعلم | التخطيط | المهام
+        binding.btnModeChat.setOnClickListener { selectMode(PezoMode.CHAT) }
+        binding.btnModeLearn.setOnClickListener { selectMode(PezoMode.LEARN) }
+        binding.btnModePlan.setOnClickListener { selectMode(PezoMode.PLAN) }
+        binding.btnModeTasks.setOnClickListener { selectMode(PezoMode.TASKS) }
     }
 
     private fun hideOverlays() {
@@ -438,7 +459,7 @@ class MainActivity : AppCompatActivity() {
     // Pezo Dynamic Mascot & Modes
     // =========================================================================
 
-    private fun selectMode(mode: PezoMode) {
+    internal fun selectMode(mode: PezoMode) {
         currentMode = mode
         app.keyStore.setSelectedMode(mode.id)
         applyModeUi(mode)
@@ -453,8 +474,28 @@ class MainActivity : AppCompatActivity() {
     private fun applyModeUi(mode: PezoMode) {
         binding.ivTopPezoAvatar.setImageResource(mode.avatarRes)
         binding.ivDrawerPezoAvatar.setImageResource(mode.avatarRes)
-        binding.tvActiveModeBadge.text = mode.label
-        binding.tvDrawerModeDesc.text = "Mode: ${mode.label} • ${mode.arLabel}"
+        binding.tvActiveModeBadge.text = "${mode.arLabel} • ${mode.label}"
+        binding.tvDrawerModeDesc.text = "Mode: ${mode.arLabel} (${mode.label})"
+
+        val dp = resources.displayMetrics.density
+        val modeButtons = listOf(
+            binding.btnModeChat to PezoMode.CHAT,
+            binding.btnModeLearn to PezoMode.LEARN,
+            binding.btnModePlan to PezoMode.PLAN,
+            binding.btnModeTasks to PezoMode.TASKS,
+        )
+        for ((btn, m) in modeButtons) {
+            val active = m == mode
+            val accent = McpIconResolver.parseAccentColor(m.accentHex)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFF9CA3B8.toInt())
+            btn.background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(if (active) (accent and 0x00FFFFFF) or 0x3D000000 else 0x00000000)
+                if (active) {
+                    setStroke((1.2f * dp).toInt(), accent)
+                }
+            }
+        }
     }
 
     private fun renderDrawerModePills() {
@@ -1143,7 +1184,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnSend.isEnabled = false
 
         // Animate Pezo into Thinking expression while awaiting reply!
-        binding.ivTopPezoAvatar.setImageResource(PezoMode.THINKING.avatarRes)
+        binding.ivTopPezoAvatar.setImageResource(PezoMode.PLAN.avatarRes)
         binding.tvActiveModeBadge.text = "Thinking…"
 
         val provider = app.keyStore.getSelectedProvider()
@@ -1209,12 +1250,31 @@ class MainActivity : AppCompatActivity() {
                             toolsUsed = res.toolsUsed,
                             mode = currentMode,
                             generatedImageB64 = res.generatedImageB64,
+                            consolidation = res.consolidation,
+                            executablePlan = res.executablePlan,
                         )
                         if (!res.learnedRule.isNullOrBlank()) {
                             Toast.makeText(
                                 this@MainActivity,
                                 "✦ Auto-learned: ${res.learnedRule}",
                                 Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        if (res.uiConfigUpdated) {
+                            syncAndApplyUiConfig()
+                        }
+                        if (res.pendingUiActions.isNotEmpty()) {
+                            handlePendingUiActions(res.pendingUiActions)
+                        }
+                        if (!res.suggestedMode.isNullOrBlank() &&
+                            res.suggestedMode != currentMode.id &&
+                            res.executablePlan.isNullOrBlank()
+                        ) {
+                            val suggested = PezoMode.fromId(res.suggestedMode)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "💡 اقتراح وضع: ${suggested.arLabel} (${suggested.label})",
+                                Toast.LENGTH_SHORT,
                             ).show()
                         }
                         refreshHealthAndActiveMcps()
@@ -1611,6 +1671,8 @@ class MainActivity : AppCompatActivity() {
         toolsUsed: List<String> = emptyList(),
         mode: PezoMode = currentMode,
         generatedImageB64: String? = null,
+        consolidation: ConsolidationReportItem? = null,
+        executablePlan: String? = null,
     ) {
         adapter.append(
             ChatMessageItem(
@@ -1624,9 +1686,112 @@ class MainActivity : AppCompatActivity() {
                 toolsUsed = toolsUsed,
                 mode = mode,
                 generatedImageB64 = generatedImageB64,
+                consolidation = consolidation,
+                executablePlan = executablePlan,
             ),
         )
         binding.rvChat.scrollToPosition(adapter.itemCount - 1)
+    }
+
+    // =========================================================================
+    // Layer-1 Live In-App Self-Control (Zero Rebuild) + STM Undo + Plan Handoff
+    // =========================================================================
+
+    private fun syncAndApplyUiConfig() {
+        lifecycleScope.launch {
+            runCatching { app.api.getUiConfig() }
+                .onSuccess { cfg -> applyUiConfig(cfg) }
+        }
+    }
+
+    internal fun applyUiConfig(cfg: UiConfigItem) {
+        val bgColor = runCatching { android.graphics.Color.parseColor(cfg.bgColor) }
+            .getOrDefault(0xFF090A0F.toInt())
+        val surfaceColor = runCatching { android.graphics.Color.parseColor(cfg.surfaceColor) }
+            .getOrDefault(0xFF12141D.toInt())
+        binding.drawerLayout.setBackgroundColor(bgColor)
+        binding.topBarContainer.setBackgroundColor(surfaceColor)
+
+        binding.llModeSwitcherBar.visibility = if (cfg.showModeBar) View.VISIBLE else View.GONE
+        if (!cfg.showMcpStrip) {
+            binding.activeMcpStripScroll.visibility = View.GONE
+        }
+
+        val scale = cfg.fontScale.coerceIn(0.8f, 1.4f)
+        adapter.setFontScale(scale)
+        binding.etPrompt.textSize = 15f * scale
+    }
+
+    private fun handlePendingUiActions(actions: List<UiNavigationActionItem>) {
+        for (act in actions) {
+            when (act.target.lowercase()) {
+                "api_keys", "keys", "providers" ->
+                    startActivity(Intent(this, ApiKeysSettingsActivity::class.java))
+                "brain", "neural_brain", "ltm" -> {
+                    val tab = when (act.tab?.lowercase()) {
+                        "stm", "short_term" -> NeuralBrainActivity.TAB_STM
+                        "skills" -> NeuralBrainActivity.TAB_SKILLS
+                        "self_dev" -> NeuralBrainActivity.TAB_SELF_DEV
+                        "learning" -> NeuralBrainActivity.TAB_LEARNING
+                        else -> NeuralBrainActivity.TAB_GRAPH
+                    }
+                    startActivity(
+                        Intent(this, NeuralBrainActivity::class.java)
+                            .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, tab),
+                    )
+                }
+                "stm", "short_term_memory" ->
+                    startActivity(
+                        Intent(this, NeuralBrainActivity::class.java)
+                            .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_STM),
+                    )
+                "skills" ->
+                    startActivity(
+                        Intent(this, NeuralBrainActivity::class.java)
+                            .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SKILLS),
+                    )
+                "self_dev", "self_evolve" ->
+                    startActivity(
+                        Intent(this, NeuralBrainActivity::class.java)
+                            .putExtra(NeuralBrainActivity.EXTRA_INITIAL_TAB, NeuralBrainActivity.TAB_SELF_DEV),
+                    )
+                "mcp", "mcp_store" ->
+                    startActivity(Intent(this, McpSettingsActivity::class.java))
+                "terminal", "ssh", "cli_manager" ->
+                    startActivity(Intent(this, TerminalActivity::class.java))
+                "browser", "shared_browser" ->
+                    startActivity(Intent(this, BrowserActivity::class.java))
+                "model_picker" -> toggleRisingModelPopover()
+                "chat", "learn", "plan", "tasks" -> selectMode(PezoMode.fromId(act.target))
+            }
+        }
+    }
+
+    private fun handleUndoConsolidation(batchId: String) {
+        lifecycleScope.launch {
+            runCatching { app.api.undoConsolidation(batchId) }
+                .onSuccess { restored ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "↩️ تم التراجع عن الفلترة — استرجاع $restored عناصر للذاكرة قصيرة المدى",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "فشل التراجع: ${err.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+        }
+    }
+
+    private fun executePlanInTasks(planText: String) {
+        selectMode(PezoMode.TASKS)
+        Toast.makeText(this, "⚡ تم التحويل لوضع المهام — جاري التنفيذ", Toast.LENGTH_SHORT).show()
+        val trimmed = if (planText.length > 1600) planText.take(1600) + "\n…" else planText
+        sendPrompt("نفّذ الخطة التالية خطوة بخطوة في وضع المهام:\n\n$trimmed")
     }
 
     private fun requestNotificationPermissionIfNeeded() {

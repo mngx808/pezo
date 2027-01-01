@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::brain::{ActivatedNode, Brain, CheckpointInput, NewNode, TaskRecord};
+use crate::app_control::{AppControlManager, UiNavigationAction};
+use crate::brain::{ActivatedNode, Brain, CheckpointInput, ConsolidationReport, NewNode, TaskRecord};
+use crate::browser_bridge::{BrowserBridge, BrowserCommand};
+use crate::cli_bridge::CliProviderBridge;
 use crate::config::MAX_STEP_RETRIES;
 use crate::error::{PezoError, Result};
 use crate::llm::{
@@ -14,6 +17,7 @@ use crate::llm::{
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::{ApprovalDecision, ApprovalPolicy, SafetyGate};
 use crate::self_dev::SelfDevManager;
+use crate::ssh::SshManager;
 use crate::state::{PortableState, StateStore};
 use crate::telegram::TelegramBot;
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
@@ -48,7 +52,8 @@ pub struct ChatOptions {
 }
 
 /// Structured conversational reply returned by `POST /chat` (includes collapsible Thinking trace,
-/// session continuity, active agent tools badges, generated image output, and self-learning confirmation).
+/// session continuity, active agent tools badges, live UI control signals, STM→LTM consolidation card,
+/// Plan→Tasks handoff, and generated image output).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatReply {
     pub session_id: String,
@@ -65,6 +70,18 @@ pub struct ChatReply {
     pub generated_image_b64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_image_mime: Option<String>,
+    #[serde(default)]
+    pub ui_config_updated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_ui_actions: Vec<UiNavigationAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidation: Option<ConsolidationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_plan: Option<String>,
+    #[serde(default)]
+    pub pending_stm_count: usize,
 }
 
 /// One stage in Pezo's 10-step continuous autonomous loop (mirroring the project architecture blueprint).
@@ -123,9 +140,10 @@ pub struct StepOutcome {
     pub note: Option<String>,
 }
 
-/// Core autonomous execution loop enforcing Neural Memory Recall,
-/// Checkpoint & Resume, Safety Gate approval, isolated MCP dispatch, web research,
-/// Telegram notifications, and the hard 3-retry limit.
+/// Core autonomous execution loop enforcing Neural Memory Recall (STM→LTM),
+/// 4-Mode boundaries, Layer-1 Live Control + Layer-2 Self-Dev, SSH, CLI Bridge,
+/// Shared Browser, Checkpoint & Resume, Safety Gate approval, isolated MCP dispatch,
+/// web research, Telegram notifications, and the hard 3-retry limit.
 #[derive(Clone)]
 pub struct AgentEngine {
     brain: Brain,
@@ -137,6 +155,10 @@ pub struct AgentEngine {
     web: Option<Arc<WebFetcher>>,
     telegram: Option<Arc<TelegramBot>>,
     self_dev: Option<Arc<SelfDevManager>>,
+    app_control: Option<Arc<AppControlManager>>,
+    ssh: Option<Arc<SshManager>>,
+    cli_bridge: Option<Arc<CliProviderBridge>>,
+    browser: Option<Arc<BrowserBridge>>,
 }
 
 impl AgentEngine {
@@ -157,11 +179,35 @@ impl AgentEngine {
             web: None,
             telegram: None,
             self_dev: None,
+            app_control: None,
+            ssh: None,
+            cli_bridge: None,
+            browser: None,
         }
     }
 
     pub fn with_self_dev(mut self, self_dev: Arc<SelfDevManager>) -> Self {
         self.self_dev = Some(self_dev);
+        self
+    }
+
+    pub fn with_app_control(mut self, app_control: Arc<AppControlManager>) -> Self {
+        self.app_control = Some(app_control);
+        self
+    }
+
+    pub fn with_ssh(mut self, ssh: Arc<SshManager>) -> Self {
+        self.ssh = Some(ssh);
+        self
+    }
+
+    pub fn with_cli_bridge(mut self, cli_bridge: Arc<CliProviderBridge>) -> Self {
+        self.cli_bridge = Some(cli_bridge);
+        self
+    }
+
+    pub fn with_browser(mut self, browser: Arc<BrowserBridge>) -> Self {
+        self.browser = Some(browser);
         self
     }
 
@@ -234,11 +280,7 @@ impl AgentEngine {
             trimmed
         };
 
-        let mode = if opts.mode.trim().is_empty() {
-            "chat"
-        } else {
-            opts.mode.trim()
-        };
+        let mode = normalize_chat_mode(&opts.mode);
 
         // Ensure ONE persistent chat session per conversation (reuses exact session_id across retries & restarts)
         let title = truncate_chars(user_text, 44);
@@ -253,6 +295,16 @@ impl AgentEngine {
         let mut attachment_labels: Vec<String> = Vec::new();
         let mut generated_image_b64: Option<String> = None;
         let mut generated_image_mime: Option<String> = None;
+        let mut ui_config_updated = false;
+        let mut consolidation_report: Option<ConsolidationReport> = None;
+
+        // Manual STM→LTM consolidation trigger ("فلتر تفكيرك" / "consolidate memory")
+        if wants_manual_consolidation(user_text) {
+            if let Ok(rep) = self.brain.consolidate_stm("manual") {
+                tools_used.push("STM→LTM Consolidated".into());
+                consolidation_report = Some(rep);
+            }
+        }
 
         for att in &opts.attachments {
             let kind = att.kind.trim().to_lowercase();
@@ -355,7 +407,7 @@ impl AgentEngine {
                 }
                 Err(err) => {
                     image_gen_context = format!(
-                        "\n\n[System Note: You automatically inspected all configured API keys for image generation, and none had an active raster image endpoint ({err}). Explain this clearly and concisely to the user in their language, mention which key they can add (OpenAI / Gemini / OpenRouter / xAI), and still provide a rich visual design prompt or SVG concept they can use immediately.]"
+                        "\n\n[System Note: No raster image API key was available ({err}). You CAN still draw rich offline visuals immediately by emitting a clean ```svg ... ``` block (valid standalone SVG with viewBox and dark theme colors) which Pezo renders natively offline!]"
                     );
                 }
             }
@@ -371,6 +423,31 @@ impl AgentEngine {
             &attachment_labels,
             &[],
         );
+
+        // Capture observation into Short-Term Memory (STM) and run capacity auto-consolidation if >= threshold
+        if consolidation_report.is_none() && user_text.chars().count() >= 14 {
+            let stm_kind = if mode == "learn" { "learning" } else { "observation" };
+            let stm_imp = if mode == "learn" { 1.2 } else { 0.7 };
+            let _ = self.brain.add_stm_item(
+                &session_id,
+                mode,
+                stm_kind,
+                &truncate_chars(user_text, 400),
+                vec![mode.to_string()],
+                stm_imp,
+            );
+            let threshold = self
+                .app_control
+                .as_ref()
+                .map(|c| c.stm_capacity_threshold())
+                .unwrap_or(12);
+            if self.brain.pending_stm_count().unwrap_or(0) >= threshold {
+                if let Ok(rep) = self.brain.consolidate_stm("capacity_auto") {
+                    tools_used.push("Auto-Consolidated STM→LTM".into());
+                    consolidation_report = Some(rep);
+                }
+            }
+        }
 
         // Real-time Self-Learning rule extraction
         let learned_rule_rec = self.brain.extract_and_learn_from_turn(user_text).ok().flatten();
@@ -391,7 +468,7 @@ impl AgentEngine {
                 .map(|m| format!("- [{}] {}: {}", m.node.kind, m.node.title, m.node.content))
                 .collect::<Vec<_>>()
                 .join("\n");
-            format!("\nRelevant memories from pezo_brain.db:\n{lines}")
+            format!("\nRelevant LTM memories from pezo_brain.db:\n{lines}")
         };
 
         // Active Self-Learning Rules
@@ -429,11 +506,10 @@ impl AgentEngine {
         };
 
         let mode_prompt = match mode {
-            "thinking" => "Active Mode: DEEP THINKING — analyze carefully step-by-step, verify edge cases, and give a crystal-clear conclusion.",
-            "study" => "Active Mode: STUDY TUTOR — teach clearly step-by-step, summarize key points, and offer 1-2 quick self-check questions.",
-            "work" => "Active Mode: WORK / PRO — focus on actionable engineering, clean code, deliverables, and crisp execution steps.",
-            "creative" => "Active Mode: CREATIVE — brainstorm vivid ideas, structured outlines, and engaging designs.",
-            _ => "Active Mode: CHAT — be warm, concise, and immediately helpful.",
+            "learn" => "Active Mode: AGENT SELF-LEARNING (التعلم) — You are learning new workflows, debugging lessons, and reusable skills. Capture key insights, distill clean rules/skills via `self_evolve_runtime`, and link concepts cleanly.",
+            "plan" => "Active Mode: PLANNING (التخطيط — READ-ONLY) — High thinking + Skills + READ-ONLY tools ONLY. NEVER mutate files or run destructive commands in Plan mode. Output a crisp, numbered execution plan that the user can launch in Tasks mode with 1 tap.",
+            "tasks" => "Active Mode: TASKS EXECUTION (المهام) — Full autonomous execution enabled (`patch_file`, `write_file`, `run_shell`, `ssh_exec`, `cli_bridge_exec`, `browser_*`, `mcp_call`, `manage_models`, `update_ui_config`, `self_publish_github` under Safety Gate).",
+            _ => "Active Mode: CHAT (الدردشة) — Fast, warm, concise everyday chat. Still use Layer-1 in-app tools (`manage_models`, `update_ui_config`, `app_guide`, `navigate_app`) immediately if the user asks to tweak models, UI, or navigate Pezo.",
         };
 
         let (mcp_section, active_mcp_tools) = match &self.mcp {
@@ -449,28 +525,38 @@ impl AgentEngine {
             Some(mgr) => format!("\n\n{}", mgr.architecture_prompt_summary()),
             None => String::new(),
         };
-        let tool_protocol = "\n\nSelf-Development & Agent Tools Protocol:\n\
-You have FULL open access to your own codebase (`crates/`, `android/`, `docs/`, `.github/`, `Cargo.toml`) and live runtime configuration. To execute a tool, emit one or more blocks using EXACTLY this XML tag format (valid JSON inside):\n\
-<pezo_tool>{\"tool\":\"self_inspect\",\"query\":\"voice\"}</pezo_tool>\n\
-Available tools:\n\
-- {\"tool\":\"self_inspect\",\"query\":\"optional filter\"} (list indexed files in Pezo's codebase)\n\
-- {\"tool\":\"read_file\",\"path\":\"crates/pezo-core/src/voice.rs\",\"start_line\":1,\"end_line\":120}\n\
-- {\"tool\":\"search_files\",\"query\":\"Sec-MS-GEC\",\"path\":\"crates\"}\n\
-- {\"tool\":\"list_dir\",\"path\":\"crates/pezo-core/src\",\"max_depth\":2}\n\
-- {\"tool\":\"patch_file\",\"path\":\"crates/pezo-core/src/...\",\"find\":\"exact old text\",\"replace\":\"new text\",\"replace_all\":false,\"reason\":\"why\"}\n\
-- {\"tool\":\"write_file\",\"path\":\"...\",\"content\":\"...\",\"reason\":\"why\"}\n\
-- {\"tool\":\"self_diff\"} (view line diffs of all modified files vs baseline)\n\
-- {\"tool\":\"rollback_file\",\"path\":\"optional single file or null for all\"}\n\
+        let consolidation_ctx = match &consolidation_report {
+            Some(rep) => format!("\n\n[STM→LTM Consolidation Completed: {}]", rep.summary),
+            None => String::new(),
+        };
+        let tool_protocol = "\n\nTwo-Layer Self-Control & Agent Tools Protocol:\n\
+Emit valid JSON inside `<pezo_tool>{...}</pezo_tool>` tags.\n\
+LAYER 1 — INSTANT LIVE IN-APP CONTROL (Use FIRST for UI, models, navigation, rules/skills — ZERO rebuild needed):\n\
+- {\"tool\":\"manage_models\",\"action\":\"list|hide|unhide|pin|unpin|reorder|disable_provider|enable_provider|add_custom_provider|remove_custom_provider|reset\",\"model_ids\":[\"...\"],\"provider\":\"...\"}\n\
+- {\"tool\":\"update_ui_config\",\"theme_preset\":\"obsidian|midnight|emerald|amber|crimson\",\"accent_color\":\"#2DD4BF\",\"font_scale\":1.1,\"density\":\"compact|comfortable\",\"show_mode_bar\":true,\"reset\":false}\n\
+- {\"tool\":\"app_guide\",\"query\":\"optional topic\"}\n\
+- {\"tool\":\"navigate_app\",\"target\":\"api_keys|neural_brain|self_dev|terminal|browser|mcp_store|models\",\"tab\":\"optional\",\"message\":\"...\"}\n\
 - {\"tool\":\"self_evolve_runtime\",\"action\":\"set_custom_instructions|append_custom_instructions|upsert_skill|add_learning_rule|set_autonomy|get_status\",\"name\":\"...\",\"value\":\"...\",\"description\":\"...\",\"enabled\":true}\n\
-- {\"tool\":\"self_publish_github\",\"branch_slug\":\"upgrade-voice\",\"commit_message\":\"...\",\"pr_title\":\"...\",\"pr_body\":\"...\",\"trigger_apk_build\":false}\n\
+LAYER 2 — DEEP SOURCE SELF-DEVELOPMENT (Use for Rust/Kotlin code changes requiring GitHub PR + APK rebuild):\n\
+- {\"tool\":\"self_inspect\",\"query\":\"optional\"}\n\
+- {\"tool\":\"read_file\",\"path\":\"crates/pezo-core/src/...\",\"start_line\":1,\"end_line\":120}\n\
+- {\"tool\":\"search_files\",\"query\":\"...\",\"path\":\"crates\"} | {\"tool\":\"list_dir\",\"path\":\".\",\"max_depth\":2}\n\
+- {\"tool\":\"patch_file\",\"path\":\"...\",\"find\":\"...\",\"replace\":\"...\",\"replace_all\":false,\"reason\":\"...\"}\n\
+- {\"tool\":\"write_file\",\"path\":\"...\",\"content\":\"...\",\"reason\":\"...\"}\n\
+- {\"tool\":\"self_diff\"} | {\"tool\":\"rollback_file\",\"path\":null}\n\
+- {\"tool\":\"self_publish_github\",\"branch_slug\":\"...\",\"commit_message\":\"...\",\"trigger_apk_build\":false}\n\
+EXECUTION, SSH, CLI BRIDGE & SHARED BROWSER TOOLS:\n\
+- {\"tool\":\"run_shell\",\"command\":\"cargo check\"} | {\"tool\":\"ssh_exec\",\"server_id\":\"...\",\"command\":\"...\"}\n\
+- {\"tool\":\"cli_bridge_exec\",\"cli_id\":\"opencode|agy|gemini_cli\",\"prompt_or_command\":\"...\"}\n\
 - {\"tool\":\"web_fetch\",\"url\":\"https://...\",\"render_js\":false}\n\
-- {\"tool\":\"run_shell\",\"command\":\"cargo check\"} (safe read-only & cargo check/test auto-allowed)\n\
-When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTUALLY call the tools first instead of guessing, wait for `[Tool Result: ...]`, and give a grounded final answer with NO `<pezo_tool>` tags left in your final reply.";
+- {\"tool\":\"browser_open\",\"url\":\"https://...\"} | {\"tool\":\"browser_read_dom\",\"selector\":null} | {\"tool\":\"browser_screenshot\"} | {\"tool\":\"browser_click\",\"selector\":\"...\"} | {\"tool\":\"browser_type\",\"selector\":\"...\",\"text\":\"...\"} | {\"tool\":\"browser_eval_js\",\"script\":\"...\"} | {\"tool\":\"browser_preview_html\",\"html\":\"...\",\"title\":\"...\"}\n\
+OFFLINE VISUALS: You can output clean standalone ```svg ... ``` diagrams/flowcharts/UI previews anytime — Pezo renders them natively offline even on text-only models.\n\
+Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags in your final reply.";
 
         let system_prompt = format!(
-            "You are Pezo (بيزو), a personal autonomous AI agent running locally on the user's device with Rust Neural Memory (`pezo_brain.db`), Self-Learning, Skills, 10-step autonomous loop, open self-evolution access to your own source code, and isolated MCP tools.\n\
+            "You are Pezo (بيزو), a personal autonomous AI agent running locally on the user's device with Dual Neural Memory (STM→LTM in `pezo_brain.db`), 4-Mode intelligence, Two-Layer Self-Control, Pure-Rust SSH, CLI Bridge, Shared Browser, and isolated MCP tools.\n\
              {mode_prompt}\n\
-             {capabilities_ctx}{self_dev_ctx}{tool_protocol}\n\
+             {capabilities_ctx}{self_dev_ctx}{tool_protocol}{consolidation_ctx}\n\
              Reply naturally in the same language the user writes (Arabic, Egyptian Arabic, English, or mixed).{rules_ctx}{skills_ctx}{memory_ctx}{mcp_section}"
         );
 
@@ -478,7 +564,6 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
         let mut messages = vec![ChatMessage::system(system_prompt)];
         if let Ok(history) = self.brain.list_chat_messages(&session_id, 12) {
             let len = history.len();
-            // Skip the current user message we just inserted at the end
             for prev in history.into_iter().take(len.saturating_sub(1)).rev().take(6).rev() {
                 if prev.role == "assistant" {
                     messages.push(ChatMessage::assistant(prev.content));
@@ -495,14 +580,17 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
             messages.push(ChatMessage::user_with_images(final_user_prompt, images));
         }
 
-        // Smart Auto Thinking Effort selection when thinking_auto is enabled
         let effective_thinking = if opts.thinking_auto {
-            if mode == "thinking" || mode == "work" || !opts.attachments.is_empty() || user_text.chars().count() > 140 {
-                ThinkingEffort::High
-            } else if mode == "study" || user_text.chars().count() > 50 {
-                ThinkingEffort::Medium
-            } else {
-                ThinkingEffort::Low
+            match mode {
+                "plan" | "tasks" => ThinkingEffort::High,
+                "learn" => ThinkingEffort::Medium,
+                _ => {
+                    if !opts.attachments.is_empty() || user_text.chars().count() > 140 {
+                        ThinkingEffort::Medium
+                    } else {
+                        ThinkingEffort::Low
+                    }
+                }
             }
         } else {
             override_cfg.thinking
@@ -511,9 +599,9 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
         let mut last_resp = self
             .llm
             .complete(LlmRequest {
-                role: if mode == "work" { LlmRole::Coder } else { LlmRole::Planner },
+                role: if mode == "tasks" { LlmRole::Coder } else { LlmRole::Planner },
                 messages: messages.clone(),
-                temperature: if mode == "creative" { 0.7 } else { 0.4 },
+                temperature: if mode == "learn" { 0.45 } else { 0.35 },
                 max_tokens: Some(2500),
                 provider_override: override_cfg.provider,
                 model_override: override_cfg.model.clone(),
@@ -540,21 +628,33 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
                     tools_used.push(badge);
                 }
 
-                let assessment = self.safety.assess(&call);
-                let obs_text = if assessment.requires_approval {
+                if matches!(call, ToolCall::UpdateUiConfig { .. } | ToolCall::ManageModels { .. }) {
+                    ui_config_updated = true;
+                }
+
+                // Strict Plan-mode read-only boundary: never silently mutate files in Plan mode
+                let obs_text = if mode == "plan" && !SafetyGate::is_allowed_in_plan_mode(&call) {
                     format!(
-                        "[Tool Result: {} — APPROVAL REQUIRED]\nSafety Gate paused this action: {}",
-                        call.tool_name(),
-                        assessment.reason
+                        "[Tool Result: {} — BLOCKED IN PLAN MODE]\nPlan mode (التخطيط) is strictly read-only. Present the exact step in your plan so the user can tap 'نفّذ الخطة' (Execute in Tasks).",
+                        call.tool_name()
                     )
                 } else {
-                    match self.dispatch_tool(&call).await {
-                        Ok(out) => {
-                            let data_str = serde_json::to_string(&out.data).unwrap_or_default();
-                            let clipped = truncate_chars(&data_str, 12000);
-                            format!("[Tool Result: {}]\nSummary: {}\nData: {clipped}", out.tool, out.summary)
+                    let assessment = self.safety.assess(&call);
+                    if assessment.requires_approval {
+                        format!(
+                            "[Tool Result: {} — APPROVAL REQUIRED]\nSafety Gate paused this action: {}",
+                            call.tool_name(),
+                            assessment.reason
+                        )
+                    } else {
+                        match self.dispatch_tool(&call).await {
+                            Ok(out) => {
+                                let data_str = serde_json::to_string(&out.data).unwrap_or_default();
+                                let clipped = truncate_chars(&data_str, 12000);
+                                format!("[Tool Result: {}]\nSummary: {}\nData: {clipped}", out.tool, out.summary)
+                            }
+                            Err(e) => format!("[Tool Result: {} — ERROR]\n{e}", call.tool_name()),
                         }
-                        Err(e) => format!("[Tool Result: {} — ERROR]\n{e}", call.tool_name()),
                     }
                 };
                 observations.push(obs_text);
@@ -563,16 +663,16 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
             messages.push(ChatMessage::assistant(last_resp.content.clone()));
             let mut next_user = observations.join("\n\n");
             if hit_tool_cap {
-                next_user.push_str("\n\n[System Note: Tool step limit reached. Give a concise final summary of everything you inspected/changed in the user's language, with NO `<pezo_tool>` tags.]");
+                next_user.push_str("\n\n[System Note: Tool step limit reached. Give a concise final summary in the user's language, with NO `<pezo_tool>` tags.]");
             }
             messages.push(ChatMessage::user(next_user));
 
             let next_resp = self
                 .llm
                 .complete(LlmRequest {
-                    role: if mode == "work" { LlmRole::Coder } else { LlmRole::Planner },
+                    role: if mode == "tasks" { LlmRole::Coder } else { LlmRole::Planner },
                     messages: messages.clone(),
-                    temperature: if mode == "creative" { 0.6 } else { 0.3 },
+                    temperature: 0.3,
                     max_tokens: Some(2500),
                     provider_override: override_cfg.provider,
                     model_override: override_cfg.model.clone(),
@@ -609,14 +709,14 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
             &tools_used,
         );
 
-        // Persist lightweight memory node for neural continuity
-        let _ = self.brain.add_node(NewNode {
-            kind: "fact".into(),
-            title: format!("Chat: {}", truncate_chars(user_text, 64)),
-            content: truncate_chars(&final_reply, 500),
-            tags: vec!["chat".into(), mode.into(), last_resp.provider.to_string()],
-            importance: 0.8,
-        });
+        let pending_ui_actions = self
+            .app_control
+            .as_ref()
+            .map(|c| c.drain_pending_actions())
+            .unwrap_or_default();
+
+        let (suggested_mode, executable_plan) = detect_smart_handoff(mode, user_text, &final_reply);
+        let pending_stm_count = self.brain.pending_stm_count().unwrap_or(0);
 
         Ok(ChatReply {
             session_id,
@@ -631,6 +731,12 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
             learned_rule,
             generated_image_b64,
             generated_image_mime,
+            ui_config_updated,
+            pending_ui_actions,
+            consolidation: consolidation_report,
+            suggested_mode,
+            executable_plan,
+            pending_stm_count,
         })
     }
 
@@ -967,6 +1073,301 @@ When a user asks about Pezo's code or asks you to inspect/fix/upgrade Pezo, ACTU
                     }
                 }
                 self.tools.execute(call).await
+            }
+            ToolCall::ManageModels {
+                action,
+                model_ids,
+                provider,
+                custom_provider,
+            } => {
+                let ctrl = self.app_control.as_ref().ok_or_else(|| {
+                    PezoError::Tool("AppControlManager is not attached to AgentEngine".into())
+                })?;
+                let data = ctrl.manage_models(
+                    action,
+                    model_ids,
+                    provider.as_deref(),
+                    custom_provider.clone(),
+                )?;
+                Ok(ToolOutput {
+                    tool: "manage_models".into(),
+                    summary: format!("Model registry updated ({action})"),
+                    data,
+                })
+            }
+            ToolCall::UpdateUiConfig { patch } => {
+                let ctrl = self.app_control.as_ref().ok_or_else(|| {
+                    PezoError::Tool("AppControlManager is not attached to AgentEngine".into())
+                })?;
+                let cfg = ctrl.update_ui_config(patch.clone())?;
+                Ok(ToolOutput {
+                    tool: "update_ui_config".into(),
+                    summary: format!("Live UI updated (theme={}, rev={})", cfg.theme_preset, cfg.revision),
+                    data: serde_json::to_value(cfg)?,
+                })
+            }
+            ToolCall::AppGuide { query } => {
+                let ctrl = self.app_control.as_ref().ok_or_else(|| {
+                    PezoError::Tool("AppControlManager is not attached to AgentEngine".into())
+                })?;
+                let entries = ctrl.app_guide(query.as_deref());
+                Ok(ToolOutput {
+                    tool: "app_guide".into(),
+                    summary: format!("Found {} Pezo guide topic(s)", entries.len()),
+                    data: serde_json::to_value(entries)?,
+                })
+            }
+            ToolCall::NavigateApp {
+                target,
+                tab,
+                toggle_setting,
+                value,
+                message,
+            } => {
+                let ctrl = self.app_control.as_ref().ok_or_else(|| {
+                    PezoError::Tool("AppControlManager is not attached to AgentEngine".into())
+                })?;
+                let data = ctrl.queue_navigation(UiNavigationAction {
+                    target: target.clone(),
+                    tab: tab.clone(),
+                    toggle_setting: toggle_setting.clone(),
+                    value: value.clone(),
+                    message: message.clone(),
+                });
+                Ok(ToolOutput {
+                    tool: "navigate_app".into(),
+                    summary: format!("Queued live navigation to '{target}'"),
+                    data,
+                })
+            }
+            ToolCall::SshExec {
+                server_id,
+                command,
+                timeout_secs,
+            } => {
+                let ssh = self.ssh.as_ref().ok_or_else(|| {
+                    PezoError::Tool("SshManager is not attached to AgentEngine".into())
+                })?;
+                let res = ssh
+                    .exec_on_saved(server_id, command, *timeout_secs, &self.safety)
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "ssh_exec".into(),
+                    summary: format!("SSH {} exit={}", res.host, res.exit_code),
+                    data: serde_json::to_value(res)?,
+                })
+            }
+            ToolCall::CliBridgeExec {
+                cli_id,
+                prompt_or_command,
+            } => {
+                let bridge = self.cli_bridge.as_ref().ok_or_else(|| {
+                    PezoError::Tool("CliProviderBridge is not attached to AgentEngine".into())
+                })?;
+                bridge.touch_used(cli_id);
+                let tools = bridge.list_tools();
+                let spec = tools.into_iter().find(|t| t.id == *cli_id).ok_or_else(|| {
+                    PezoError::Tool(format!("Unknown CLI bridge '{cli_id}'"))
+                })?;
+                if let Some(ref ssh_id) = spec.remote_ssh_server_id {
+                    let ssh = self.ssh.as_ref().ok_or_else(|| {
+                        PezoError::Tool("SSH manager unavailable for remote CLI bridge".into())
+                    })?;
+                    let cmd = format!("{} {}", spec.binary_name, prompt_or_command);
+                    let res = ssh.exec_on_saved(ssh_id, &cmd, 60, &self.safety).await?;
+                    Ok(ToolOutput {
+                        tool: "cli_bridge_exec".into(),
+                        summary: format!("Remote CLI {} exit={}", spec.display_name, res.exit_code),
+                        data: serde_json::to_value(res)?,
+                    })
+                } else {
+                    Ok(ToolOutput {
+                        tool: "cli_bridge_exec".into(),
+                        summary: format!("CLI {} ready at {}", spec.display_name, spec.api_base_url),
+                        data: json!({
+                            "cli_id": spec.id,
+                            "installed": spec.installed,
+                            "running": spec.running,
+                            "api_base_url": spec.api_base_url,
+                            "prompt_or_command": prompt_or_command,
+                        }),
+                    })
+                }
+            }
+            ToolCall::BrowserOpen { url } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "open".into(),
+                            url: Some(url.clone()),
+                            selector: None,
+                            text: None,
+                            script: None,
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_open".into(),
+                    summary: format!("Browser open {url}"),
+                    data,
+                })
+            }
+            ToolCall::BrowserReadDom { selector } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "read_dom".into(),
+                            url: None,
+                            selector: selector.clone(),
+                            text: None,
+                            script: None,
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_read_dom".into(),
+                    summary: "Read DOM from Shared Browser".into(),
+                    data,
+                })
+            }
+            ToolCall::BrowserScreenshot => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "screenshot".into(),
+                            url: None,
+                            selector: None,
+                            text: None,
+                            script: None,
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_screenshot".into(),
+                    summary: "Captured Shared Browser screenshot".into(),
+                    data,
+                })
+            }
+            ToolCall::BrowserClick { selector } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "click".into(),
+                            url: None,
+                            selector: Some(selector.clone()),
+                            text: None,
+                            script: None,
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_click".into(),
+                    summary: format!("Browser click {selector}"),
+                    data,
+                })
+            }
+            ToolCall::BrowserType { selector, text } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "type".into(),
+                            url: None,
+                            selector: Some(selector.clone()),
+                            text: Some(text.clone()),
+                            script: None,
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_type".into(),
+                    summary: format!("Browser type into {selector}"),
+                    data,
+                })
+            }
+            ToolCall::BrowserEvalJs { script } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "eval_js".into(),
+                            url: None,
+                            selector: None,
+                            text: None,
+                            script: Some(script.clone()),
+                            html: None,
+                            created_at: String::new(),
+                        },
+                        5_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_eval_js".into(),
+                    summary: "Evaluated JS in Shared Browser".into(),
+                    data,
+                })
+            }
+            ToolCall::BrowserPreviewHtml { html, title } => {
+                let br = self.browser.as_ref().ok_or_else(|| {
+                    PezoError::Tool("BrowserBridge is not attached to AgentEngine".into())
+                })?;
+                let data = br
+                    .dispatch(
+                        BrowserCommand {
+                            id: String::new(),
+                            action: "preview_html".into(),
+                            url: None,
+                            selector: None,
+                            text: title.clone(),
+                            script: None,
+                            html: Some(html.clone()),
+                            created_at: String::new(),
+                        },
+                        3_000,
+                    )
+                    .await?;
+                Ok(ToolOutput {
+                    tool: "browser_preview_html".into(),
+                    summary: format!("Loaded Live Design Preview ({})", title.as_deref().unwrap_or("HTML")),
+                    data,
+                })
             }
             _ => self.tools.execute(call).await,
         }
@@ -1800,7 +2201,56 @@ fn format_tool_badge(call: &ToolCall) -> String {
         ToolCall::RollbackFile { .. } => "Rollback".into(),
         ToolCall::SelfEvolveRuntime { .. } => "Self-Evolved".into(),
         ToolCall::SelfPublishGithub { .. } => "GitHub PR".into(),
+        ToolCall::ManageModels { .. } => "Manage Models".into(),
+        ToolCall::UpdateUiConfig { .. } => "Live UI".into(),
+        ToolCall::AppGuide { .. } => "App Guide".into(),
+        ToolCall::NavigateApp { target, .. } => format!("Open: {target}"),
+        ToolCall::SshExec { server_id, .. } => format!("SSH: {server_id}"),
+        ToolCall::CliBridgeExec { cli_id, .. } => format!("CLI: {cli_id}"),
+        ToolCall::BrowserOpen { .. }
+        | ToolCall::BrowserReadDom { .. }
+        | ToolCall::BrowserScreenshot
+        | ToolCall::BrowserClick { .. }
+        | ToolCall::BrowserType { .. }
+        | ToolCall::BrowserEvalJs { .. }
+        | ToolCall::BrowserPreviewHtml { .. } => "Shared Browser".into(),
     }
+}
+
+pub fn normalize_chat_mode(raw: &str) -> &'static str {
+    match raw.trim().to_lowercase().as_str() {
+        "learn" | "learning" | "التعلم" => "learn",
+        "plan" | "planning" | "thinking" | "study" | "التخطيط" => "plan",
+        "tasks" | "task" | "work" | "creative" | "المهام" => "tasks",
+        _ => "chat",
+    }
+}
+
+fn wants_manual_consolidation(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("فلتر تفكيرك")
+        || lower.contains("فلتر ذاكرتك")
+        || lower.contains("consolidate memory")
+        || lower.contains("filter your thoughts")
+}
+
+fn detect_smart_handoff(mode: &str, user_text: &str, reply: &str) -> (Option<String>, Option<String>) {
+    if mode == "plan" && reply.chars().count() >= 60 {
+        return (Some("tasks".into()), Some(truncate_chars(reply, 1200)));
+    }
+    let lower = user_text.to_lowercase();
+    if mode == "chat" {
+        if lower.contains("خطط") || lower.contains("خطة") || lower.contains("plan ") {
+            return (Some("plan".into()), None);
+        }
+        if lower.contains("نفذ") || lower.contains("عدّل الكود") || lower.contains("صلح الكود") || lower.contains("ssh") {
+            return (Some("tasks".into()), None);
+        }
+        if lower.contains("اتعلم") || lower.contains("تتعلم") || lower.contains("learn workflow") {
+            return (Some("learn".into()), None);
+        }
+    }
+    (None, None)
 }
 
 #[cfg(test)]

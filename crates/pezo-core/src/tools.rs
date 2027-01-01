@@ -94,6 +94,71 @@ pub enum ToolCall {
         #[serde(default)]
         trigger_apk_build: bool,
     },
+    ManageModels {
+        action: String,
+        #[serde(default)]
+        model_ids: Vec<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        custom_provider: Option<crate::app_control::CustomProviderConfig>,
+    },
+    UpdateUiConfig {
+        #[serde(flatten)]
+        patch: crate::app_control::UiConfigPatch,
+    },
+    AppGuide {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    NavigateApp {
+        target: String,
+        #[serde(default)]
+        tab: Option<String>,
+        #[serde(default)]
+        toggle_setting: Option<String>,
+        #[serde(default)]
+        value: Option<Value>,
+        #[serde(default)]
+        message: String,
+    },
+    SshExec {
+        server_id: String,
+        command: String,
+        #[serde(default = "default_ssh_timeout")]
+        timeout_secs: u64,
+    },
+    CliBridgeExec {
+        cli_id: String,
+        prompt_or_command: String,
+    },
+    BrowserOpen {
+        url: String,
+    },
+    BrowserReadDom {
+        #[serde(default)]
+        selector: Option<String>,
+    },
+    BrowserScreenshot,
+    BrowserClick {
+        selector: String,
+    },
+    BrowserType {
+        selector: String,
+        text: String,
+    },
+    BrowserEvalJs {
+        script: String,
+    },
+    BrowserPreviewHtml {
+        html: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+}
+
+fn default_ssh_timeout() -> u64 {
+    30
 }
 
 fn default_dot() -> String {
@@ -121,6 +186,19 @@ impl ToolCall {
             ToolCall::RollbackFile { .. } => "rollback_file",
             ToolCall::SelfEvolveRuntime { .. } => "self_evolve_runtime",
             ToolCall::SelfPublishGithub { .. } => "self_publish_github",
+            ToolCall::ManageModels { .. } => "manage_models",
+            ToolCall::UpdateUiConfig { .. } => "update_ui_config",
+            ToolCall::AppGuide { .. } => "app_guide",
+            ToolCall::NavigateApp { .. } => "navigate_app",
+            ToolCall::SshExec { .. } => "ssh_exec",
+            ToolCall::CliBridgeExec { .. } => "cli_bridge_exec",
+            ToolCall::BrowserOpen { .. } => "browser_open",
+            ToolCall::BrowserReadDom { .. } => "browser_read_dom",
+            ToolCall::BrowserScreenshot => "browser_screenshot",
+            ToolCall::BrowserClick { .. } => "browser_click",
+            ToolCall::BrowserType { .. } => "browser_type",
+            ToolCall::BrowserEvalJs { .. } => "browser_eval_js",
+            ToolCall::BrowserPreviewHtml { .. } => "browser_preview_html",
         }
     }
 
@@ -269,8 +347,21 @@ impl ToolExecutor {
             | ToolCall::SelfDiff
             | ToolCall::RollbackFile { .. }
             | ToolCall::SelfEvolveRuntime { .. }
-            | ToolCall::SelfPublishGithub { .. } => Err(PezoError::Tool(format!(
-                "Self-dev tool '{}' must be dispatched through AgentEngine/SelfDevManager",
+            | ToolCall::SelfPublishGithub { .. }
+            | ToolCall::ManageModels { .. }
+            | ToolCall::UpdateUiConfig { .. }
+            | ToolCall::AppGuide { .. }
+            | ToolCall::NavigateApp { .. }
+            | ToolCall::SshExec { .. }
+            | ToolCall::CliBridgeExec { .. }
+            | ToolCall::BrowserOpen { .. }
+            | ToolCall::BrowserReadDom { .. }
+            | ToolCall::BrowserScreenshot
+            | ToolCall::BrowserClick { .. }
+            | ToolCall::BrowserType { .. }
+            | ToolCall::BrowserEvalJs { .. }
+            | ToolCall::BrowserPreviewHtml { .. } => Err(PezoError::Tool(format!(
+                "Tool '{}' must be dispatched through AgentEngine",
                 call.tool_name()
             ))),
         }

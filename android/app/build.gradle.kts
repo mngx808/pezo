@@ -39,6 +39,7 @@ val packagePezoSelfSource by tasks.registering(Zip::class) {
         exclude("**/*.jks")
         exclude("**/.env*")
         exclude("**/assets/pezo_self_source.zip")
+        exclude("**/assets/glibc-min-*.tar.xz")
     }
 }
 
@@ -53,7 +54,7 @@ android {
     defaultConfig {
         applicationId = "com.pezo.agent"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 28
         versionCode = 8
         versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -112,6 +113,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("io.coil-kt:coil:2.7.0")
+    implementation("io.coil-kt:coil-svg:2.7.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

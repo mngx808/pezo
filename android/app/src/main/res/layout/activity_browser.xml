@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootBrowser"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/pezo_bg"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/browserAppBarContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/pezo_surface"
+        android:elevation="4dp"
+        android:orientation="vertical">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbarBrowser"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            app:navigationIcon="@drawable/ic_arrow_back"
+            app:navigationIconTint="@color/pezo_text_primary"
+            app:title="Pezo Shared Browser"
+            app:titleTextColor="@color/pezo_text_primary" />
+
+        <!-- URL Bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingBottom="8dp">
+
+            <EditText
+                android:id="@+id/etBrowserUrl"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_card"
+                android:hint="https://example.com"
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:paddingHorizontal="10dp"
+                android:singleLine="true"
+                android:textColor="@color/pezo_text_primary"
+                android:textColorHint="@color/pezo_text_muted"
+                android:textSize="12.5sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBrowserGo"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:minWidth="56dp"
+                android:text="Go"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                app:backgroundTint="@color/pezo_primary"
+                app:cornerRadius="10dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBrowserReload"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:minWidth="44dp"
+                android:text="↻"
+                android:textColor="@color/pezo_text_primary"
+                android:textSize="14sp"
+                app:cornerRadius="10dp" />
+        </LinearLayout>
+
+        <!-- Safety Banner: Always visible when Pezo drives the browser -->
+        <LinearLayout
+            android:id="@+id/bannerAgentControl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#2A1D08"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvAgentControlStatus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🤖 Pezo يتحكم بالمتصفح الآن…"
+                android:textColor="#FDE68A"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTakeControl"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:text="استلام التحكم / إيقاف الوكيل"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/pezo_danger"
+                app:cornerRadius="10dp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/browserWebContainer"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <WebView
+            android:id="@+id/pezoWebView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+</LinearLayout>

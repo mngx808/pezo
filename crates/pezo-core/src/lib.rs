@@ -1,6 +1,9 @@
 pub mod agent;
 pub mod api;
+pub mod app_control;
 pub mod brain;
+pub mod browser_bridge;
+pub mod cli_bridge;
 pub mod config;
 pub mod error;
 pub mod llm;
@@ -9,6 +12,7 @@ pub mod mcp_sandbox;
 pub mod safety;
 pub mod secrets;
 pub mod self_dev;
+pub mod ssh;
 pub mod state;
 pub mod telegram;
 pub mod tools;
@@ -18,7 +22,10 @@ pub mod web;
 use std::sync::Arc;
 
 use agent::AgentEngine;
+use app_control::AppControlManager;
 use brain::Brain;
+use browser_bridge::BrowserBridge;
+use cli_bridge::CliProviderBridge;
 use config::PezoConfig;
 use error::Result;
 use llm::MultiLlmRouter;
@@ -27,20 +34,25 @@ use mcp_sandbox::McpSandboxManager;
 use safety::SafetyGate;
 use secrets::SecretVault;
 use self_dev::SelfDevManager;
+use ssh::SshManager;
 use state::StateStore;
 use telegram::TelegramBot;
 use tools::ToolExecutor;
 use voice::VoiceEngine;
 use web::WebFetcher;
 
-/// Full `pezo-core` v0.7 runtime combining the Agent Engine, Self-Understanding/Self-Evolution
-/// Manager, 1000+ MCP Catalog & Sandbox Manager, lightweight bilingual Voice Engine,
-/// Obscura/HTML-to-Markdown Web Fetcher, Telegram Bot, and secure local `.env` SecretVault.
+/// Full `pezo-core` v0.7 runtime combining the Agent Engine, Layer-1 App Control,
+/// Layer-2 Self-Dev, Dual Memory (STM→LTM), Pure-Rust SSH, CLI Bridge, Shared Browser Bridge,
+/// 1000+ MCP Catalog & Sandbox Manager, Voice Engine, Web Fetcher, Telegram Bot, and SecretVault.
 #[derive(Clone)]
 pub struct PezoRuntime {
     pub config: PezoConfig,
     pub engine: Arc<AgentEngine>,
     pub self_dev: Arc<SelfDevManager>,
+    pub app_control: Arc<AppControlManager>,
+    pub ssh: Arc<SshManager>,
+    pub cli_bridge: Arc<CliProviderBridge>,
+    pub browser: Arc<BrowserBridge>,
     pub mcp: Arc<McpSandboxManager>,
     pub voice: Arc<VoiceEngine>,
     pub web: Arc<WebFetcher>,
@@ -58,6 +70,10 @@ pub fn build_runtime(config: &PezoConfig) -> Result<PezoRuntime> {
         config.self_source_dir.clone(),
         config.github_repo.clone(),
     ));
+    let app_control = Arc::new(AppControlManager::new(&config.workspace_dir));
+    let ssh = Arc::new(SshManager::new(&config.workspace_dir));
+    let cli_bridge = Arc::new(CliProviderBridge::new(&config.workspace_dir));
+    let browser = Arc::new(BrowserBridge::new());
     let tools = ToolExecutor::new(config.workspace_dir.clone())
         .with_self_source_root(config.self_source_dir.clone());
     let mut safety = SafetyGate::default();
@@ -74,6 +90,10 @@ pub fn build_runtime(config: &PezoConfig) -> Result<PezoRuntime> {
     let engine = Arc::new(
         AgentEngine::new(brain, state_store, llm, tools, safety)
             .with_self_dev(self_dev.clone())
+            .with_app_control(app_control.clone())
+            .with_ssh(ssh.clone())
+            .with_cli_bridge(cli_bridge.clone())
+            .with_browser(browser.clone())
             .with_mcp(mcp.clone())
             .with_web(web.clone())
             .with_telegram(telegram.clone()),
@@ -83,6 +103,10 @@ pub fn build_runtime(config: &PezoConfig) -> Result<PezoRuntime> {
         config: config.clone(),
         engine,
         self_dev,
+        app_control,
+        ssh,
+        cli_bridge,
+        browser,
         mcp,
         voice,
         web,

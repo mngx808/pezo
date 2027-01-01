@@ -151,6 +151,82 @@ impl SafetyGate {
                 tool_name,
                 ..
             } => self.assess_mcp_call(server_id, tool_name),
+            ToolCall::AppGuide { .. }
+            | ToolCall::BrowserReadDom { .. }
+            | ToolCall::BrowserScreenshot => SafetyAssessment {
+                risk: RiskLevel::Safe,
+                requires_approval: false,
+                reason: "Read-only app guide or browser inspection is auto-approved".to_string(),
+            },
+            ToolCall::ManageModels { .. }
+            | ToolCall::UpdateUiConfig { .. }
+            | ToolCall::NavigateApp { .. } => SafetyAssessment {
+                risk: RiskLevel::Safe,
+                requires_approval: false,
+                reason: "Layer-1 live in-app UI/model/navigation control is instant and reversible".to_string(),
+            },
+            ToolCall::BrowserOpen { .. }
+            | ToolCall::BrowserClick { .. }
+            | ToolCall::BrowserType { .. }
+            | ToolCall::BrowserEvalJs { .. }
+            | ToolCall::BrowserPreviewHtml { .. } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: false,
+                reason: "Shared Browser action (protected by localhost SSRF block & user Take-Control banner)".to_string(),
+            },
+            ToolCall::SshExec { command, .. } => self.evaluate_ssh_command(command),
+            ToolCall::CliBridgeExec { cli_id, .. } => SafetyAssessment {
+                risk: RiskLevel::Moderate,
+                requires_approval: false,
+                reason: format!("Delegates coding task to CLI bridge '{cli_id}' under Thermal/RAM Guard"),
+            },
+        }
+    }
+
+    /// Strict Plan-Mode boundary: Plan mode NEVER mutates files, runs destructive commands, or publishes.
+    pub fn is_allowed_in_plan_mode(call: &ToolCall) -> bool {
+        matches!(
+            call,
+            ToolCall::ReadFile { .. }
+                | ToolCall::ListDir { .. }
+                | ToolCall::SearchFiles { .. }
+                | ToolCall::WebFetch { .. }
+                | ToolCall::SelfInspect { .. }
+                | ToolCall::SelfDiff
+                | ToolCall::AppGuide { .. }
+                | ToolCall::BrowserReadDom { .. }
+                | ToolCall::BrowserScreenshot
+        )
+    }
+
+    /// Evaluates remote SSH commands: allows inspection/dev commands, blocks destructive patterns.
+    pub fn evaluate_ssh_command(&self, command: &str) -> SafetyAssessment {
+        let lower = command.trim().to_lowercase();
+        const DESTRUCTIVE_SSH: &[&str] = &[
+            "rm -rf /",
+            "rm -rf /*",
+            "mkfs",
+            "dd if=",
+            "shutdown",
+            "reboot",
+            "poweroff",
+            "halt",
+            ":(){",
+            "chmod -r 777 /",
+            "chown -r ",
+            "> /dev/sd",
+        ];
+        if DESTRUCTIVE_SSH.iter().any(|p| lower.contains(p)) {
+            return SafetyAssessment {
+                risk: RiskLevel::Destructive,
+                requires_approval: true,
+                reason: format!("Destructive remote SSH command blocked by Safety Gate: {command}"),
+            };
+        }
+        SafetyAssessment {
+            risk: RiskLevel::Moderate,
+            requires_approval: false,
+            reason: format!("Remote SSH command allowed under Safety Gate: {command}"),
         }
     }
 

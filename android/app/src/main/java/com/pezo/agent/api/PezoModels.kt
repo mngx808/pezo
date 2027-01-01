@@ -94,6 +94,12 @@ data class ChatResponse(
     val learnedRule: String? = null,
     val generatedImageB64: String? = null,
     val generatedImageMime: String? = null,
+    val uiConfigUpdated: Boolean = false,
+    val pendingUiActions: List<UiNavigationActionItem> = emptyList(),
+    val consolidation: ConsolidationReportItem? = null,
+    val suggestedMode: String? = null,
+    val executablePlan: String? = null,
+    val pendingStmCount: Int = 0,
 )
 
 data class ChatSessionItem(
@@ -270,4 +276,114 @@ data class SelfPublishResult(
     val modifiedFiles: List<String>,
     val workflowTriggered: Boolean,
     val workflowNote: String,
+)
+
+data class UiConfigItem(
+    val themePreset: String = "obsidian",
+    val accentColor: String = "#2DD4BF",
+    val primaryColor: String = "#7C6AFF",
+    val surfaceColor: String = "#12141D",
+    val bgColor: String = "#090A0F",
+    val fontScale: Float = 1.0f,
+    val density: String = "comfortable",
+    val showModeBar: Boolean = true,
+    val showMcpStrip: Boolean = true,
+    val showThinkingCards: Boolean = true,
+    val defaultVoice: String = "ar-EG-SalmaNeural",
+    val speechRate: Float = 1.0f,
+    val stmCapacityThreshold: Int = 12,
+    val revision: Long = 1L,
+)
+
+data class UiNavigationActionItem(
+    val target: String,
+    val tab: String? = null,
+    val message: String = "",
+)
+
+data class StmItemModel(
+    val id: String,
+    val sessionId: String,
+    val mode: String,
+    val kind: String,
+    val content: String,
+    val importance: Double,
+    val status: String,
+    val createdAt: String,
+)
+
+data class ConsolidationReportItem(
+    val batchId: String,
+    val triggerKind: String,
+    val processedStm: Int,
+    val promotedLtm: Int,
+    val linkedSynapses: Int,
+    val discardedNoise: Int,
+    val summary: String,
+    val undone: Boolean = false,
+)
+
+data class StmSnapshot(
+    val pendingCount: Int,
+    val capacityThreshold: Int,
+    val items: List<StmItemModel>,
+    val batches: List<ConsolidationReportItem>,
+)
+
+data class SshServerSummaryItem(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int,
+    val username: String,
+    val authKind: String,
+    val hasPassword: Boolean,
+    val hasPrivateKey: Boolean,
+)
+
+data class TerminalExecResult(
+    val stdout: String,
+    val stderr: String,
+    val exitCode: Int,
+    val summary: String,
+)
+
+data class CliToolItem(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val binaryName: String,
+    val defaultPort: Int,
+    val apiBaseUrl: String,
+    val defaultModel: String,
+    val installed: Boolean,
+    val running: Boolean,
+    val pid: Int?,
+    val remoteSshServerId: String?,
+)
+
+data class CliToolsSnapshot(
+    val tools: List<CliToolItem>,
+    val maxActiveCli: Int,
+    val idleTimeoutSecs: Long,
+    val activeCount: Int,
+)
+
+data class BrowserStateItem(
+    val agentControlling: Boolean,
+    val userTookControl: Boolean,
+    val currentUrl: String,
+    val currentTitle: String,
+    val pendingCommands: Int,
+    val lastPreviewHtml: String?,
+)
+
+data class BrowserCommandItem(
+    val id: String,
+    val action: String,
+    val url: String?,
+    val selector: String?,
+    val text: String?,
+    val script: String?,
+    val html: String?,
 )

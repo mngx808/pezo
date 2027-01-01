@@ -80,6 +80,22 @@ class PezoApiClient(
         if (toolsArr != null) {
             for (i in 0 until toolsArr.length()) tools.add(toolsArr.getString(i))
         }
+        val actionsArr = json.optJSONArray("pending_ui_actions")
+        val actions = ArrayList<UiNavigationActionItem>()
+        if (actionsArr != null) {
+            for (i in 0 until actionsArr.length()) {
+                val a = actionsArr.getJSONObject(i)
+                actions.add(
+                    UiNavigationActionItem(
+                        target = a.optString("target", ""),
+                        tab = a.optString("tab").takeIf { it.isNotBlank() && it != "null" },
+                        message = a.optString("message", ""),
+                    ),
+                )
+            }
+        }
+        val consObj = json.optJSONObject("consolidation")
+        val consolidation = consObj?.let { parseConsolidationReport(it) }
         ChatResponse(
             sessionId = json.optString("session_id", sessionId.orEmpty()),
             reply = json.optString("reply", ""),
@@ -93,6 +109,12 @@ class PezoApiClient(
             learnedRule = json.optString("learned_rule").takeIf { it.isNotBlank() && it != "null" },
             generatedImageB64 = json.optString("generated_image_b64").takeIf { it.isNotBlank() && it != "null" },
             generatedImageMime = json.optString("generated_image_mime").takeIf { it.isNotBlank() && it != "null" },
+            uiConfigUpdated = json.optBoolean("ui_config_updated", false),
+            pendingUiActions = actions,
+            consolidation = consolidation,
+            suggestedMode = json.optString("suggested_mode").takeIf { it.isNotBlank() && it != "null" },
+            executablePlan = json.optString("executable_plan").takeIf { it.isNotBlank() && it != "null" },
+            pendingStmCount = json.optInt("pending_stm_count", 0),
         )
     }
 
@@ -749,6 +771,316 @@ class PezoApiClient(
             customInstructions = cfgObj.optString("custom_instructions", ""),
         )
     }
+
+    // =========================================================================
+    // Milestone A: Layer-1 Live UI Config & STM→LTM Dual Memory
+    // =========================================================================
+
+    suspend fun getUiConfig(): UiConfigItem = withContext(Dispatchers.IO) {
+        parseUiConfig(JSONObject(requestJson("GET", "/app/ui-config", null)))
+    }
+
+    suspend fun updateUiConfig(
+        themePreset: String? = null,
+        fontScale: Float? = null,
+        density: String? = null,
+        showModeBar: Boolean? = null,
+        reset: Boolean = false,
+    ): UiConfigItem = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("reset", reset)
+        if (themePreset != null) body.put("theme_preset", themePreset)
+        if (fontScale != null) body.put("font_scale", fontScale.toDouble())
+        if (density != null) body.put("density", density)
+        if (showModeBar != null) body.put("show_mode_bar", showModeBar)
+        parseUiConfig(JSONObject(requestJson("POST", "/app/ui-config", body.toString())))
+    }
+
+    suspend fun listStm(status: String? = "pending"): StmSnapshot = withContext(Dispatchers.IO) {
+        val qs = if (!status.isNullOrBlank()) "?status=${enc(status)}" else ""
+        val json = JSONObject(requestJson("GET", "/memory/stm$qs", null))
+        val items = ArrayList<StmItemModel>()
+        json.optJSONArray("items")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                items.add(
+                    StmItemModel(
+                        id = o.optString("id", ""),
+                        sessionId = o.optString("session_id", ""),
+                        mode = o.optString("mode", "chat"),
+                        kind = o.optString("kind", "observation"),
+                        content = o.optString("content", ""),
+                        importance = o.optDouble("importance", 0.7),
+                        status = o.optString("status", "pending"),
+                        createdAt = o.optString("created_at", ""),
+                    ),
+                )
+            }
+        }
+        val batches = ArrayList<ConsolidationReportItem>()
+        json.optJSONArray("batches")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                batches.add(parseConsolidationReport(arr.getJSONObject(i)))
+            }
+        }
+        StmSnapshot(
+            pendingCount = json.optInt("pending_count", items.size),
+            capacityThreshold = json.optInt("capacity_threshold", 12),
+            items = items,
+            batches = batches,
+        )
+    }
+
+    suspend fun consolidateStm(trigger: String = "manual"): ConsolidationReportItem =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("trigger", trigger).toString()
+            parseConsolidationReport(JSONObject(requestJson("POST", "/memory/stm/consolidate", body)))
+        }
+
+    suspend fun undoConsolidation(batchId: String): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("batch_id", batchId).toString()
+        val json = JSONObject(requestJson("POST", "/memory/stm/undo", body))
+        json.optInt("restored_stm", 0)
+    }
+
+    suspend fun addStmItem(content: String, mode: String = "learn", kind: String = "manual"): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("content", content)
+                .put("mode", mode)
+                .put("kind", kind)
+                .put("importance", 0.8)
+            requestJson("POST", "/memory/stm", body.toString())
+        }
+
+    suspend fun deleteStmItem(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("DELETE", "/memory/stm/${enc(id)}", null)).optBoolean("deleted", false)
+    }
+
+    // =========================================================================
+    // Milestone B: Pure-Rust SSH, Terminal Exec & CLI-to-API Bridge
+    // =========================================================================
+
+    suspend fun listSshServers(): List<SshServerSummaryItem> = withContext(Dispatchers.IO) {
+        val json = JSONObject(requestJson("GET", "/ssh/servers", null))
+        val arr = json.optJSONArray("servers") ?: return@withContext emptyList()
+        val out = ArrayList<SshServerSummaryItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                SshServerSummaryItem(
+                    id = o.optString("id", ""),
+                    name = o.optString("name", ""),
+                    host = o.optString("host", ""),
+                    port = o.optInt("port", 22),
+                    username = o.optString("username", ""),
+                    authKind = o.optString("auth_kind", "password"),
+                    hasPassword = o.optBoolean("has_password", false),
+                    hasPrivateKey = o.optBoolean("has_private_key", false),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun saveSshServer(
+        name: String,
+        host: String,
+        port: Int,
+        username: String,
+        authKind: String,
+        password: String?,
+        privateKeyPem: String?,
+    ): SshServerSummaryItem = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("id", "")
+            .put("name", name)
+            .put("host", host)
+            .put("port", port)
+            .put("username", username)
+            .put("auth_kind", authKind)
+        if (!password.isNullOrEmpty()) body.put("password", password)
+        if (!privateKeyPem.isNullOrBlank()) body.put("private_key_pem", privateKeyPem)
+        val o = JSONObject(requestJson("POST", "/ssh/servers", body.toString()))
+        SshServerSummaryItem(
+            id = o.optString("id", ""),
+            name = o.optString("name", name),
+            host = o.optString("host", host),
+            port = o.optInt("port", port),
+            username = o.optString("username", username),
+            authKind = o.optString("auth_kind", authKind),
+            hasPassword = o.optBoolean("has_password", false),
+            hasPrivateKey = o.optBoolean("has_private_key", false),
+        )
+    }
+
+    suspend fun deleteSshServer(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("DELETE", "/ssh/servers/${enc(id)}", null)).optBoolean("deleted", false)
+    }
+
+    suspend fun execTerminal(
+        target: String,
+        command: String,
+        serverId: String? = null,
+        cliId: String? = null,
+    ): TerminalExecResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("target", target)
+            .put("command", command)
+        if (!serverId.isNullOrBlank()) body.put("server_id", serverId)
+        if (!cliId.isNullOrBlank()) body.put("cli_id", cliId)
+        val json = JSONObject(requestJson("POST", "/terminal/exec", body.toString()))
+        val data = json.optJSONObject("data")
+        val stdout = json.optString("stdout").ifBlank { data?.optString("stdout").orEmpty() }
+        val stderr = json.optString("stderr").ifBlank { data?.optString("stderr").orEmpty() }
+        val exitCode = if (json.has("exit_code")) json.optInt("exit_code", 0) else data?.optInt("exit_code", 0) ?: 0
+        TerminalExecResult(
+            stdout = stdout,
+            stderr = stderr,
+            exitCode = exitCode,
+            summary = json.optString("summary", ""),
+        )
+    }
+
+    suspend fun listCliTools(): CliToolsSnapshot = withContext(Dispatchers.IO) {
+        val json = JSONObject(requestJson("GET", "/cli/tools", null))
+        val cfg = json.optJSONObject("config") ?: JSONObject()
+        val arr = json.optJSONArray("tools")
+        val out = ArrayList<CliToolItem>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    CliToolItem(
+                        id = o.optString("id", ""),
+                        displayName = o.optString("display_name", ""),
+                        description = o.optString("description", ""),
+                        binaryName = o.optString("binary_name", ""),
+                        defaultPort = o.optInt("default_port", 4096),
+                        apiBaseUrl = o.optString("api_base_url", ""),
+                        defaultModel = o.optString("default_model", ""),
+                        installed = o.optBoolean("installed", false),
+                        running = o.optBoolean("running", false),
+                        pid = if (o.has("pid") && !o.isNull("pid")) o.optInt("pid") else null,
+                        remoteSshServerId = o.optString("remote_ssh_server_id").takeIf { it.isNotBlank() && it != "null" },
+                    ),
+                )
+            }
+        }
+        CliToolsSnapshot(
+            tools = out,
+            maxActiveCli = cfg.optInt("max_active_cli", 1),
+            idleTimeoutSecs = cfg.optLong("idle_timeout_secs", 420L),
+            activeCount = json.optInt("active_count", 0),
+        )
+    }
+
+    suspend fun startCliTool(id: String, remoteSshServerId: String? = null): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            if (!remoteSshServerId.isNullOrBlank()) body.put("remote_ssh_server_id", remoteSshServerId)
+            requestJson("POST", "/cli/tools/${enc(id)}/start", body.toString())
+        }
+
+    suspend fun stopCliTool(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("POST", "/cli/tools/${enc(id)}/stop", "{}")).optBoolean("stopped", false)
+    }
+
+    suspend fun installCliTool(id: String, url: String? = null, sha256: String? = null): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            if (!url.isNullOrBlank()) body.put("download_url", url)
+            if (!sha256.isNullOrBlank()) body.put("expected_sha256", sha256)
+            requestJson("POST", "/cli/tools/${enc(id)}/install", body.toString())
+        }
+
+    suspend fun uninstallCliTool(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("POST", "/cli/tools/${enc(id)}/uninstall", "{}")).optBoolean("uninstalled", false)
+    }
+
+    // =========================================================================
+    // Milestone C: Shared Interactive Browser Bridge
+    // =========================================================================
+
+    suspend fun getBrowserState(): BrowserStateItem = withContext(Dispatchers.IO) {
+        parseBrowserState(JSONObject(requestJson("GET", "/browser/state", null)))
+    }
+
+    suspend fun pollBrowserCommand(): BrowserCommandItem? = withContext(Dispatchers.IO) {
+        val json = JSONObject(requestJson("GET", "/browser/poll", null))
+        val o = json.optJSONObject("command") ?: return@withContext null
+        BrowserCommandItem(
+            id = o.optString("id", ""),
+            action = o.optString("action", ""),
+            url = o.optString("url").takeIf { it.isNotBlank() && it != "null" },
+            selector = o.optString("selector").takeIf { it.isNotBlank() && it != "null" },
+            text = o.optString("text").takeIf { it.isNotBlank() && it != "null" },
+            script = o.optString("script").takeIf { it.isNotBlank() && it != "null" },
+            html = o.optString("html").takeIf { it.isNotBlank() && it != "null" },
+        )
+    }
+
+    suspend fun postBrowserResult(
+        id: String,
+        ok: Boolean,
+        currentUrl: String?,
+        title: String?,
+        output: String,
+        screenshotB64: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("id", id)
+            .put("ok", ok)
+            .put("output", output)
+        if (!currentUrl.isNullOrBlank()) body.put("current_url", currentUrl)
+        if (!title.isNullOrBlank()) body.put("title", title)
+        if (!screenshotB64.isNullOrBlank()) body.put("screenshot_b64", screenshotB64)
+        requestJson("POST", "/browser/result", body.toString())
+    }
+
+    suspend fun browserTakeControl(): BrowserStateItem = withContext(Dispatchers.IO) {
+        parseBrowserState(JSONObject(requestJson("POST", "/browser/take-control", "{}")))
+    }
+
+    suspend fun browserReleaseControl(): BrowserStateItem = withContext(Dispatchers.IO) {
+        parseBrowserState(JSONObject(requestJson("POST", "/browser/release-control", "{}")))
+    }
+
+    private fun parseUiConfig(o: JSONObject): UiConfigItem = UiConfigItem(
+        themePreset = o.optString("theme_preset", "obsidian"),
+        accentColor = o.optString("accent_color", "#2DD4BF"),
+        primaryColor = o.optString("primary_color", "#7C6AFF"),
+        surfaceColor = o.optString("surface_color", "#12141D"),
+        bgColor = o.optString("bg_color", "#090A0F"),
+        fontScale = o.optDouble("font_scale", 1.0).toFloat(),
+        density = o.optString("density", "comfortable"),
+        showModeBar = o.optBoolean("show_mode_bar", true),
+        showMcpStrip = o.optBoolean("show_mcp_strip", true),
+        showThinkingCards = o.optBoolean("show_thinking_cards", true),
+        defaultVoice = o.optString("default_voice", "ar-EG-SalmaNeural"),
+        speechRate = o.optDouble("speech_rate", 1.0).toFloat(),
+        stmCapacityThreshold = o.optInt("stm_capacity_threshold", 12),
+        revision = o.optLong("revision", 1L),
+    )
+
+    private fun parseConsolidationReport(o: JSONObject): ConsolidationReportItem = ConsolidationReportItem(
+        batchId = o.optString("batch_id", ""),
+        triggerKind = o.optString("trigger_kind", "manual"),
+        processedStm = o.optInt("processed_stm", 0),
+        promotedLtm = o.optInt("promoted_ltm", 0),
+        linkedSynapses = o.optInt("linked_synapses", 0),
+        discardedNoise = o.optInt("discarded_noise", 0),
+        summary = o.optString("summary", ""),
+        undone = o.optBoolean("undone", false),
+    )
+
+    private fun parseBrowserState(o: JSONObject): BrowserStateItem = BrowserStateItem(
+        agentControlling = o.optBoolean("agent_controlling", false),
+        userTookControl = o.optBoolean("user_took_control", false),
+        currentUrl = o.optString("current_url", "about:blank"),
+        currentTitle = o.optString("current_title", "Pezo Shared Browser"),
+        pendingCommands = o.optInt("pending_commands", 0),
+        lastPreviewHtml = o.optString("last_preview_html").takeIf { it.isNotBlank() && it != "null" },
+    )
 
     private fun parseSession(o: JSONObject): ChatSessionItem = ChatSessionItem(
         id = o.getString("id"),
