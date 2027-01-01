@@ -223,6 +223,26 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/browser/result", post(browser_result_handler))
         .route("/browser/take-control", post(browser_take_control_handler))
         .route("/browser/release-control", post(browser_release_control_handler))
+        // ---------------------------------------------------------------------
+        // Phase 3: Live Execution Progress & Stop, Context Meter & Compress,
+        // Slash Commands, Scheduled Tasks & Local Encrypted-Secret-Free Backup
+        // ---------------------------------------------------------------------
+        .route("/chat/progress", get(chat_progress_handler))
+        .route("/api/v1/chat/progress", get(chat_progress_handler))
+        .route("/chat/cancel", post(chat_cancel_handler))
+        .route("/api/v1/chat/cancel", post(chat_cancel_handler))
+        .route("/sessions/{id}/context", get(session_context_handler))
+        .route("/sessions/{id}/compress", post(compress_session_handler))
+        .route("/commands/slash", get(list_slash_commands_handler))
+        .route("/api/v1/commands/slash", get(list_slash_commands_handler))
+        .route("/scheduled-tasks", get(list_scheduled_tasks_handler).post(upsert_scheduled_task_handler))
+        .route("/api/v1/scheduled-tasks", get(list_scheduled_tasks_handler).post(upsert_scheduled_task_handler))
+        .route("/scheduled-tasks/{id}", patch(toggle_scheduled_task_handler).delete(delete_scheduled_task_handler))
+        .route("/scheduled-tasks/{id}/run", post(run_scheduled_task_handler))
+        .route("/backup/export", get(backup_export_handler))
+        .route("/api/v1/backup/export", get(backup_export_handler))
+        .route("/backup/restore", post(backup_restore_handler))
+        .route("/api/v1/backup/restore", post(backup_restore_handler))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -239,7 +259,7 @@ pub async fn serve_runtime(runtime: &PezoRuntime, bind_addr: SocketAddr) -> crat
     crate::cli_bridge::spawn_thermal_guard_loop(runtime.cli_bridge.clone());
     let router = build_router_from_runtime(runtime);
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    info!(%bind_addr, "Pezo Core v0.7 localhost HTTP API listening");
+    info!(%bind_addr, "Pezo Core v0.8.0 localhost HTTP API listening");
 
     let mcp_for_shutdown = runtime.mcp.clone();
     axum::serve(listener, router)
@@ -1432,6 +1452,8 @@ struct ChatRequestBody {
     mode: Option<String>,
     #[serde(default)]
     attachments: Vec<ChatAttachment>,
+    #[serde(default)]
+    turn_id: Option<String>,
 }
 
 async fn chat_message(
@@ -1465,6 +1487,7 @@ async fn chat_message(
                 mode: body.mode.unwrap_or_else(|| "chat".into()),
                 thinking_auto,
                 attachments: body.attachments,
+                turn_id: body.turn_id,
             },
         )
         .await?;
@@ -1505,6 +1528,7 @@ async fn pulse_live_models(State(state): State<AppState>) -> Json<Value> {
                 continue;
             }
             let pretty = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
+            let (levels, vision, pdf, _) = crate::llm::infer_model_capabilities(ProviderKind::Custom, trimmed);
             models.push(PulseModelEntry {
                 id: trimmed.to_string(),
                 label: format!("{pretty} ({})", cp.label),
@@ -1512,10 +1536,14 @@ async fn pulse_live_models(State(state): State<AppState>) -> Json<Value> {
                 provider_label: cp.label.clone(),
                 latency_ms: 0,
                 live: true,
-                supports_vision: false,
-                supports_pdf: false,
-                thinking_levels: vec!["off".into(), "medium".into(), "high".into()],
-                badge: "Custom".into(),
+                supports_vision: vision,
+                supports_pdf: pdf,
+                thinking_levels: if levels.len() > 1 {
+                    levels
+                } else {
+                    vec!["off".into(), "medium".into(), "high".into()]
+                },
+                badge: if vision { "Custom • Vision".into() } else { "Custom".into() },
             });
         }
     }
@@ -2412,6 +2440,324 @@ async fn browser_release_control_handler(State(state): State<AppState>) -> Json<
     Json(serde_json::to_value(state.browser.state()).unwrap_or_default())
 }
 
+// =============================================================================
+// Phase 3: Live Step Progress & Stop, Context Meter & Compress,
+// Slash Commands, Scheduled Tasks & Local Secret-Free Backup
+// =============================================================================
+
+#[derive(Deserialize, Default)]
+struct TurnLookupQuery {
+    turn_id: Option<String>,
+    session_id: Option<String>,
+}
+
+async fn chat_progress_handler(
+    State(state): State<AppState>,
+    Query(q): Query<TurnLookupQuery>,
+) -> Json<Value> {
+    match state
+        .engine
+        .turn_tracker()
+        .snapshot(q.turn_id.as_deref(), q.session_id.as_deref())
+    {
+        Some(snap) => Json(serde_json::to_value(snap).unwrap_or_default()),
+        None => Json(json!({
+            "turn_id": q.turn_id.unwrap_or_default(),
+            "session_id": q.session_id.unwrap_or_default(),
+            "active": false,
+            "cancelled": false,
+            "current_step_label": "",
+            "steps": []
+        })),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CancelChatBody {
+    turn_id: Option<String>,
+    session_id: Option<String>,
+}
+
+async fn chat_cancel_handler(
+    State(state): State<AppState>,
+    body: Option<Json<CancelChatBody>>,
+) -> Json<Value> {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let cancelled = state
+        .engine
+        .turn_tracker()
+        .cancel(b.turn_id.as_deref(), b.session_id.as_deref());
+    Json(json!({
+        "cancelled": cancelled,
+        "turn_id": b.turn_id,
+        "session_id": b.session_id,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct ContextStatsQuery {
+    max_tokens: Option<usize>,
+}
+
+async fn session_context_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ContextStatsQuery>,
+) -> ApiResult<Json<Value>> {
+    let max_tokens = q
+        .max_tokens
+        .unwrap_or(crate::brain::DEFAULT_MAX_CONTEXT_TOKENS);
+    let stats = state
+        .engine
+        .brain()
+        .session_context_stats(&id, max_tokens)?;
+    Ok(Json(serde_json::to_value(stats).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct CompressSessionBody {
+    #[serde(default = "default_keep_recent")]
+    keep_recent: usize,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+fn default_keep_recent() -> usize {
+    4
+}
+
+async fn compress_session_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CompressSessionBody>>,
+) -> ApiResult<Json<Value>> {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let override_cfg = LlmOverride {
+        provider: b.provider.as_deref().and_then(ProviderKind::from_str_opt),
+        model: b.model.filter(|m| !m.trim().is_empty() && !m.eq_ignore_ascii_case("auto")),
+        thinking: ThinkingEffort::Off,
+    };
+    let result = state
+        .engine
+        .compress_session_context(&id, b.keep_recent, &override_cfg)
+        .await?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+async fn list_slash_commands_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let commands = state.engine.list_slash_commands()?;
+    Ok(Json(json!({ "commands": commands })))
+}
+
+async fn list_scheduled_tasks_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let tasks = state.engine.brain().list_scheduled_tasks()?;
+    let active_count = tasks.iter().filter(|t| t.enabled).count();
+    Ok(Json(json!({
+        "tasks": tasks,
+        "active_count": active_count,
+    })))
+}
+
+#[derive(Deserialize)]
+struct UpsertScheduledTaskBody {
+    id: Option<String>,
+    title: String,
+    prompt: String,
+    #[serde(default = "default_schedule_kind")]
+    schedule_kind: String,
+    #[serde(default = "default_interval_mins")]
+    interval_minutes: i64,
+    #[serde(default)]
+    enabled: bool,
+}
+
+fn default_schedule_kind() -> String {
+    "daily".into()
+}
+
+fn default_interval_mins() -> i64 {
+    1440
+}
+
+async fn upsert_scheduled_task_handler(
+    State(state): State<AppState>,
+    Json(body): Json<UpsertScheduledTaskBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if body.title.trim().is_empty() || body.prompt.trim().is_empty() {
+        return Err(ApiError(PezoError::Config(
+            "title and prompt are required for scheduled tasks".into(),
+        )));
+    }
+    let rec = state.engine.brain().upsert_scheduled_task(
+        body.id.as_deref(),
+        &body.title,
+        &body.prompt,
+        &body.schedule_kind,
+        body.interval_minutes,
+        body.enabled,
+    )?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(rec).unwrap_or_default()),
+    ))
+}
+
+async fn toggle_scheduled_task_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ToggleEnabledBody>,
+) -> ApiResult<Json<Value>> {
+    let updated = state
+        .engine
+        .brain()
+        .set_scheduled_task_enabled(&id, body.enabled)?;
+    Ok(Json(json!({ "updated": updated, "enabled": body.enabled })))
+}
+
+async fn delete_scheduled_task_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.engine.brain().delete_scheduled_task(&id)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn run_scheduled_task_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let task = state
+        .engine
+        .brain()
+        .get_scheduled_task(&id)?
+        .ok_or_else(|| PezoError::NotFound(format!("scheduled task '{id}' not found")))?;
+
+    match state
+        .engine
+        .chat_with_options(
+            &task.prompt,
+            &LlmOverride::default(),
+            &ChatOptions {
+                session_id: Some(format!("sched-{id}")),
+                mode: "chat".into(),
+                thinking_auto: false,
+                attachments: Vec::new(),
+                turn_id: None,
+            },
+        )
+        .await
+    {
+        Ok(reply) => {
+            let _ = state
+                .engine
+                .brain()
+                .record_scheduled_task_run(&id, "ok", &reply.reply);
+            Ok(Json(json!({
+                "ok": true,
+                "task_id": id,
+                "status": "ok",
+                "result": reply.reply,
+            })))
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let _ = state
+                .engine
+                .brain()
+                .record_scheduled_task_run(&id, "error", &msg);
+            Ok(Json(json!({
+                "ok": false,
+                "task_id": id,
+                "status": "error",
+                "result": msg,
+            })))
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct BackupExportQuery {
+    format: Option<String>,
+}
+
+async fn backup_export_handler(
+    State(state): State<AppState>,
+    Query(q): Query<BackupExportQuery>,
+) -> ApiResult<Response> {
+    let (zip_bytes, manifest) = crate::backup::export_backup_zip(
+        state.engine.brain(),
+        &state.db_path,
+        state.engine.state_store(),
+        &state.app_control,
+    )?;
+
+    if q.format.as_deref() == Some("json") {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&zip_bytes);
+        return Ok(Json(json!({
+            "manifest": manifest,
+            "zip_bytes": zip_bytes.len(),
+            "zip_base64": b64,
+        }))
+        .into_response());
+    }
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"pezo-backup-v0.8.0.zip\""),
+    );
+    if let Ok(sha) = HeaderValue::from_str(&manifest.brain_sha256) {
+        headers.insert(HeaderName::from_static("x-pezo-backup-sha256"), sha);
+    }
+    Ok((StatusCode::OK, headers, zip_bytes).into_response())
+}
+
+#[derive(Deserialize)]
+struct BackupRestoreJsonBody {
+    zip_base64: String,
+}
+
+async fn backup_restore_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> ApiResult<Json<Value>> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let zip_bytes = if ct.contains("application/json") {
+        let Json(body) =
+            <Json<BackupRestoreJsonBody> as axum::extract::FromRequest<AppState>>::from_request(
+                request, &state,
+            )
+            .await
+            .map_err(|e| ApiError(PezoError::Config(format!("invalid backup JSON: {e}"))))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(body.zip_base64.trim())
+            .map_err(|e| ApiError(PezoError::Config(format!("invalid zip_base64: {e}"))))?
+    } else {
+        let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024 * 1024)
+            .await
+            .map_err(|e| ApiError(PezoError::Config(format!("failed reading backup zip: {e}"))))?;
+        bytes.to_vec()
+    };
+
+    let report = crate::backup::restore_backup_zip(
+        &zip_bytes,
+        state.engine.brain(),
+        state.engine.state_store(),
+        &state.app_control,
+    )?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2747,5 +3093,220 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn phase3_http_endpoints_work_end_to_end() {
+        let dir = tempdir().unwrap();
+        let cfg = PezoConfig::for_paths(
+            dir.path().join("pezo_brain.db"),
+            dir.path().join("state.json"),
+            dir.path().to_path_buf(),
+        );
+        let catalog = McpCatalog::open(&cfg.db_path, cfg.mcp.registry_url.clone()).unwrap();
+        let mcp = Arc::new(
+            McpSandboxManager::new(catalog, &cfg.mcp)
+                .with_workspace_root(dir.path().to_path_buf())
+                .with_process_env_fallback(false),
+        );
+        let brain = Brain::open(&cfg.db_path).unwrap();
+        let app_control = Arc::new(AppControlManager::new(dir.path()));
+        let engine = Arc::new(
+            AgentEngine::new(
+                brain.clone(),
+                StateStore::new(&cfg.state_path),
+                Arc::new(DummyLlm),
+                ToolExecutor::new(dir.path().to_path_buf()),
+                SafetyGate::default(),
+            )
+            .with_app_control(app_control.clone()),
+        );
+        let app = build_router_with_state(AppState {
+            engine,
+            self_dev: Arc::new(SelfDevManager::new(
+                dir.path().to_path_buf(),
+                cfg.self_source_dir.clone(),
+                cfg.github_repo.clone(),
+            )),
+            app_control,
+            ssh: Arc::new(SshManager::new(dir.path())),
+            cli_bridge: Arc::new(CliProviderBridge::new(dir.path())),
+            browser: Arc::new(BrowserBridge::new()),
+            mcp,
+            voice: Arc::new(VoiceEngine::from_config(&cfg).unwrap()),
+            web: Arc::new(WebFetcher::from_config(&cfg.web).unwrap()),
+            telegram: Arc::new(TelegramBot::from_config(&cfg.telegram).unwrap()),
+            secrets: Arc::new(SecretVault::new(dir.path().join(".env"))),
+            db_path: cfg.db_path.clone(),
+            mcp_sync_limit: 100,
+        });
+
+        // 1. Slash commands list includes built-ins
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/commands/slash").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap();
+        let slash_json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(slash_json["commands"].as_array().unwrap().len() >= 6);
+
+        // 2. Chat + progress + context + compress + message-body search
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/chat")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"message":"كلمة مفتاحية فريدة للبحث داخل المحادثة","session_id":"p3-sess","turn_id":"p3-turn"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let prog = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/chat/progress?turn_id=p3-turn")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prog.status(), StatusCode::OK);
+
+        let cancel_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/chat/cancel")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"turn_id":"p3-turn"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancel_res.status(), StatusCode::OK);
+
+        let search_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions?q=%D9%81%D8%B1%D9%8A%D8%AF%D8%A9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let search_bytes = axum::body::to_bytes(search_res.into_body(), 1024 * 64).await.unwrap();
+        let search_json: Value = serde_json::from_slice(&search_bytes).unwrap();
+        assert_eq!(search_json["sessions"].as_array().unwrap().len(), 1);
+
+        let ctx_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/p3-sess/context")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ctx_res.status(), StatusCode::OK);
+
+        let comp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/sessions/p3-sess/compress")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"keep_recent":1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(comp_res.status(), StatusCode::OK);
+
+        // 3. Scheduled Tasks CRUD + /run
+        let create_task = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/scheduled-tasks")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"title":"ملخص يومي","prompt":"لخّص أهم المهام","schedule_kind":"daily","interval_minutes":1440,"enabled":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_task.status(), StatusCode::CREATED);
+        let task_bytes = axum::body::to_bytes(create_task.into_body(), 1024 * 64).await.unwrap();
+        let task_json: Value = serde_json::from_slice(&task_bytes).unwrap();
+        let tid = task_json["id"].as_str().unwrap().to_string();
+
+        let run_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/scheduled-tasks/{tid}/run"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run_res.status(), StatusCode::OK);
+
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/scheduled-tasks/{tid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        // 4. Backup export (application/zip) -> restore round-trip
+        let exp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/backup/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp_res.status(), StatusCode::OK);
+        let zip_bytes = axum::body::to_bytes(exp_res.into_body(), 10 * 1024 * 1024).await.unwrap();
+        assert!(zip_bytes.starts_with(b"PK"));
+
+        let rest_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/backup/restore")
+                    .header("content-type", "application/zip")
+                    .body(Body::from(zip_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rest_res.status(), StatusCode::OK);
     }
 }

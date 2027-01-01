@@ -53,23 +53,29 @@ object ArtifactViewerDialogs {
         MaterialAlertDialogBuilder(context)
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton("حفظ") { _, _ ->
-                runCatching {
-                    val safe = title.replace(Regex("[^A-Za-z0-9\\u0600-\\u06FF_-]+"), "_").take(40).ifBlank { "report" }
-                    val out = File(context.getExternalFilesDir(null) ?: context.filesDir, "${safe}_${System.currentTimeMillis()}.md")
-                    out.writeText(markdown, Charsets.UTF_8)
-                    Toast.makeText(context, "تم الحفظ: ${out.name}", Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(context, "فشل الحفظ: ${it.message}", Toast.LENGTH_SHORT).show()
+            .setPositiveButton("حفظ في Downloads/Pezo") { _, _ ->
+                val outcome = ArtifactExporter.exportToDownloads(
+                    context = context,
+                    baseName = title,
+                    extension = "md",
+                    bytes = markdown.toByteArray(Charsets.UTF_8),
+                    mimeType = "text/markdown",
+                )
+                if (outcome.ok) {
+                    Toast.makeText(context, "تم الحفظ في: ${outcome.displayPath}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "فشل الحفظ: ${outcome.error}", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNeutralButton("مشاركة") { _, _ ->
-                val share = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, title)
-                    putExtra(Intent.EXTRA_TEXT, markdown)
-                }
-                runCatching { context.startActivity(Intent.createChooser(share, "مشاركة المستند")) }
+                val share = ArtifactExporter.buildShareIntent(
+                    context = context,
+                    baseName = title,
+                    extension = "md",
+                    bytes = markdown.toByteArray(Charsets.UTF_8),
+                    mimeType = "text/markdown",
+                )
+                runCatching { context.startActivity(share) }
             }
             .setNegativeButton("نسخ") { _, _ ->
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

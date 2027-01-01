@@ -363,7 +363,7 @@ class PezoForegroundService : Service() {
         val stampFile = File(selfDir, ".pezo_source.ver")
         val baselineDir = File(dataDir, ".pezo/backups/baseline")
         val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
-        val versionStamp = "${pkgInfo?.longVersionCode ?: 8}:${pkgInfo?.versionName ?: "0.7.0"}"
+        val versionStamp = "${pkgInfo?.longVersionCode ?: 9}:${pkgInfo?.versionName ?: "0.8.0"}"
 
         if (stampFile.isFile && runCatching { stampFile.readText().trim() }.getOrNull() == versionStamp) {
             return selfDir

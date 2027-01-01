@@ -308,6 +308,20 @@ impl Brain {
                 created_at TEXT NOT NULL,
                 undone INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                schedule_kind TEXT NOT NULL DEFAULT 'daily',
+                interval_minutes INTEGER NOT NULL DEFAULT 1440,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                last_run_at TEXT,
+                last_result TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             ",
         )?;
 
@@ -316,6 +330,50 @@ impl Brain {
         };
         brain.seed_builtin_skills()?;
         Ok(brain)
+    }
+
+    fn ensure_schema_on_conn(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                schedule_kind TEXT NOT NULL DEFAULT 'daily',
+                interval_minutes INTEGER NOT NULL DEFAULT 1440,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                last_run_at TEXT,
+                last_result TEXT,
+                last_status TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stm_items (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'chat',
+                kind TEXT NOT NULL DEFAULT 'observation',
+                content TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                importance REAL NOT NULL DEFAULT 0.65,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS consolidation_batches (
+                id TEXT PRIMARY KEY,
+                trigger_kind TEXT NOT NULL,
+                promoted_node_ids_json TEXT NOT NULL DEFAULT '[]',
+                promoted_synapse_ids_json TEXT NOT NULL DEFAULT '[]',
+                discarded_stm_ids_json TEXT NOT NULL DEFAULT '[]',
+                snapshot_stm_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                undone INTEGER NOT NULL DEFAULT 0
+            );
+            ",
+        )?;
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -1307,7 +1365,15 @@ impl Brain {
             let mut stmt = conn.prepare(
                 "SELECT id, title, mode, pinned, archived, created_at, updated_at
                  FROM chat_sessions
-                 WHERE archived = ?1 AND LOWER(title) LIKE ?2
+                 WHERE archived = ?1
+                   AND (
+                       LOWER(title) LIKE ?2
+                       OR EXISTS (
+                           SELECT 1 FROM chat_messages cm
+                           WHERE cm.session_id = chat_sessions.id
+                             AND LOWER(cm.content) LIKE ?2
+                       )
+                   )
                  ORDER BY pinned DESC, updated_at DESC LIMIT ?3",
             )?;
             let rows = stmt.query_map(params![arch_int, pat, limit as i64], row_to_session)?;
@@ -2183,4 +2249,308 @@ mod stm_ltm_tests {
         assert_eq!(brain.pending_stm_count().unwrap(), 12);
     }
 }
+
+// =============================================================================
+// Phase 3: Context Usage Meter & Compression, Scheduled Tasks, Live SQLite Backup
+// =============================================================================
+
+pub const DEFAULT_MAX_CONTEXT_TOKENS: usize = 16_000;
+
+/// Lightweight token estimator tuned for bilingual Arabic + English/code text.
+pub fn estimate_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut arabic_chars = 0usize;
+    let mut other_chars = 0usize;
+    for c in text.chars() {
+        if ('\u{0600}'..='\u{06FF}').contains(&c) || ('\u{0750}'..='\u{077F}').contains(&c) {
+            arabic_chars += 1;
+        } else {
+            other_chars += 1;
+        }
+    }
+    (arabic_chars + 1) / 2 + (other_chars + 3) / 4 + 4
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionContextStats {
+    pub session_id: String,
+    pub message_count: usize,
+    pub estimated_tokens: usize,
+    pub max_context_tokens: usize,
+    pub usage_percent: u8,
+    pub has_summary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompressContextResult {
+    pub session_id: String,
+    pub compressed_messages: usize,
+    pub kept_messages: usize,
+    pub tokens_before: usize,
+    pub tokens_after: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledTaskRecord {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    /// "once" | "hourly" | "daily" | "weekly"
+    pub schedule_kind: String,
+    pub interval_minutes: i64,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub last_result: Option<String>,
+    pub last_status: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Brain {
+    pub fn session_context_stats(
+        &self,
+        session_id: &str,
+        max_context_tokens: usize,
+    ) -> Result<SessionContextStats> {
+        let msgs = self.list_chat_messages(session_id, 500)?;
+        let cap = max_context_tokens.max(512);
+        let estimated: usize = msgs.iter().map(|m| estimate_tokens(&m.content)).sum();
+        let has_summary = msgs
+            .iter()
+            .any(|m| m.model_meta.as_deref() == Some("context_summary"));
+        let pct = ((estimated as f64 / cap as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+        Ok(SessionContextStats {
+            session_id: session_id.to_string(),
+            message_count: msgs.len(),
+            estimated_tokens: estimated,
+            max_context_tokens: cap,
+            usage_percent: pct,
+            has_summary,
+        })
+    }
+
+    pub fn compress_session_messages(
+        &self,
+        session_id: &str,
+        summary: &str,
+        keep_recent: usize,
+    ) -> Result<CompressContextResult> {
+        let msgs = self.list_chat_messages(session_id, 500)?;
+        let tokens_before: usize = msgs.iter().map(|m| estimate_tokens(&m.content)).sum();
+        let keep = keep_recent.max(1);
+        if msgs.len() <= keep {
+            return Ok(CompressContextResult {
+                session_id: session_id.to_string(),
+                compressed_messages: 0,
+                kept_messages: msgs.len(),
+                tokens_before,
+                tokens_after: tokens_before,
+                summary: summary.trim().to_string(),
+            });
+        }
+
+        let split_at = msgs.len() - keep;
+        let older_ids: Vec<String> = msgs[..split_at].iter().map(|m| m.id.clone()).collect();
+        let summary_ts = msgs[..split_at]
+            .first()
+            .map(|m| m.created_at.clone())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+        let summary_id = Uuid::new_v4().to_string();
+        let clean_summary = summary.trim().to_string();
+
+        {
+            let mut conn = self.conn.lock().expect("brain mutex poisoned");
+            let tx = conn.transaction()?;
+            for old_id in &older_ids {
+                tx.execute("DELETE FROM chat_messages WHERE id = ?1", params![old_id])?;
+            }
+            tx.execute(
+                "INSERT INTO chat_messages (id, session_id, role, content, thinking, model_meta, attachments_json, tools_json, created_at)
+                 VALUES (?1, ?2, 'assistant', ?3, NULL, 'context_summary', '[]', '[\"Context Compressed\"]', ?4)",
+                params![summary_id, session_id, clean_summary, summary_ts],
+            )?;
+            let now = Utc::now().to_rfc3339();
+            let _ = tx.execute(
+                "UPDATE chat_sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            );
+            tx.commit()?;
+        }
+
+        let kept = self.list_chat_messages(session_id, 500)?;
+        let tokens_after: usize = kept.iter().map(|m| estimate_tokens(&m.content)).sum();
+
+        Ok(CompressContextResult {
+            session_id: session_id.to_string(),
+            compressed_messages: older_ids.len(),
+            kept_messages: kept.len(),
+            tokens_before,
+            tokens_after,
+            summary: clean_summary,
+        })
+    }
+
+    pub fn list_scheduled_tasks(&self) -> Result<Vec<ScheduledTaskRecord>> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, prompt, schedule_kind, interval_minutes, enabled, last_run_at, last_result, last_status, created_at, updated_at
+             FROM scheduled_tasks ORDER BY enabled DESC, updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_scheduled_task)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTaskRecord>> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, prompt, schedule_kind, interval_minutes, enabled, last_run_at, last_result, last_status, created_at, updated_at
+             FROM scheduled_tasks WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], row_to_scheduled_task).optional()?)
+    }
+
+    pub fn upsert_scheduled_task(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        prompt: &str,
+        schedule_kind: &str,
+        interval_minutes: i64,
+        enabled: bool,
+    ) -> Result<ScheduledTaskRecord> {
+        let now = Utc::now().to_rfc3339();
+        let tid = id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let kind = match schedule_kind.trim().to_lowercase().as_str() {
+            "once" => "once",
+            "hourly" => "hourly",
+            "weekly" => "weekly",
+            _ => "daily",
+        };
+        let mins = if kind == "once" {
+            interval_minutes.max(0)
+        } else {
+            interval_minutes.max(15)
+        };
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        conn.execute(
+            "INSERT INTO scheduled_tasks (id, title, prompt, schedule_kind, interval_minutes, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                prompt = excluded.prompt,
+                schedule_kind = excluded.schedule_kind,
+                interval_minutes = excluded.interval_minutes,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at",
+            params![tid, title.trim(), prompt.trim(), kind, mins, if enabled { 1 } else { 0 }, now, now],
+        )?;
+        drop(conn);
+        Ok(self.get_scheduled_task(&tid)?.unwrap())
+    }
+
+    pub fn set_scheduled_task_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let n = conn.execute(
+            "UPDATE scheduled_tasks SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if enabled { 1 } else { 0 }, now, id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_scheduled_task(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        let n = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    pub fn record_scheduled_task_run(
+        &self,
+        id: &str,
+        status: &str,
+        result: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("brain mutex poisoned");
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_run_at = ?1, last_status = ?2, last_result = ?3, updated_at = ?4 WHERE id = ?5",
+            params![now, status, result, now, id],
+        )?;
+        Ok(())
+    }
+
+    /// Exports a consistent SQLite snapshot using the SQLite Online Backup API (works for both file and in-memory DBs).
+    pub fn export_sqlite_bytes(&self) -> Result<Vec<u8>> {
+        let tmp_path = std::env::temp_dir().join(format!("pezo_export_{}.db", Uuid::new_v4()));
+        {
+            let conn = self.conn.lock().expect("brain mutex poisoned");
+            let mut dst = Connection::open(&tmp_path)?;
+            {
+                let backup = rusqlite::backup::Backup::new(&conn, &mut dst)?;
+                backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+            }
+        }
+        let bytes = std::fs::read(&tmp_path)?;
+        let _ = std::fs::remove_file(&tmp_path);
+        Ok(bytes)
+    }
+
+    /// Validates and atomically restores a SQLite backup into the live `Brain` connection without restart.
+    pub fn restore_from_sqlite_bytes(&self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() < 100 || !bytes.starts_with(b"SQLite format 3\0") {
+            return Err(PezoError::Config(
+                "backup database is not a valid SQLite 3 file".into(),
+            ));
+        }
+        let tmp_path = std::env::temp_dir().join(format!("pezo_restore_{}.db", Uuid::new_v4()));
+        std::fs::write(&tmp_path, bytes)?;
+        let restore_res = (|| -> Result<()> {
+            let src = Connection::open(&tmp_path)?;
+            let check: String = src.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if !check.eq_ignore_ascii_case("ok") {
+                return Err(PezoError::Config(format!(
+                    "backup database failed SQLite integrity check: {check}"
+                )));
+            }
+            let mut dst = self.conn.lock().expect("brain mutex poisoned");
+            {
+                let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+                backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+            }
+            Self::ensure_schema_on_conn(&dst)?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&tmp_path);
+        restore_res
+    }
+}
+
+fn row_to_scheduled_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTaskRecord> {
+    let enabled: i64 = r.get(5)?;
+    Ok(ScheduledTaskRecord {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        prompt: r.get(2)?,
+        schedule_kind: r.get(3)?,
+        interval_minutes: r.get(4)?,
+        enabled: enabled != 0,
+        last_run_at: r.get(6)?,
+        last_result: r.get(7)?,
+        last_status: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
 

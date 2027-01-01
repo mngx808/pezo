@@ -14,11 +14,13 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.pezo.agent.BuildConfig
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.api.CustomProviderItem
@@ -30,8 +32,10 @@ import com.pezo.agent.security.SmartKeyDetector
 import com.pezo.agent.service.PezoForegroundService
 import com.pezo.agent.sync.BrainSyncManager
 import com.pezo.agent.voice.PezoVoiceCatalog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -47,6 +51,16 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
     private val app get() = application as PezoApp
     private var coreStatusMap: Map<String, Boolean> = emptyMap()
     private var editingCustomProviderId: String? = null
+
+    private val exportBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            if (uri != null) performBackupExport(uri)
+        }
+
+    private val importBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) confirmAndRestoreBackup(uri)
+        }
 
     internal class ProviderCardHolder(
         val spec: ProviderKeySpec,
@@ -69,6 +83,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
         buildProviderCards()
         setupCustomProvidersStudio()
         setupLanguageAndVoiceControls()
+        setupBackupAndUpdateControls()
         loadAdvancedFields()
         renderSavedCustomProviders()
         refreshAllCardStates()
@@ -829,6 +844,152 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
                     binding.tvSyncOutput.text = "فشلت المزامنة: ${err.message}"
                 }
             binding.btnSyncBrain.isEnabled = true
+        }
+    }
+
+    private fun setupBackupAndUpdateControls() {
+        binding.tvCurrentVersion.text = "الإصدار الحالي: v${BuildConfig.VERSION_NAME}"
+        binding.btnExportBackup.setOnClickListener {
+            exportBackupLauncher.launch(BackupRestoreHelper.suggestedBackupFilename())
+        }
+        binding.btnImportBackup.setOnClickListener {
+            importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+        }
+        binding.btnCheckUpdates.setOnClickListener {
+            checkAppUpdates()
+        }
+    }
+
+    private fun performBackupExport(destUri: Uri) {
+        binding.btnExportBackup.isEnabled = false
+        binding.tvBackupStatus.visibility = View.VISIBLE
+        binding.tvBackupStatus.setTextColor(0xFF94A3B8.toInt())
+        binding.tvBackupStatus.text = "جارٍ تجهيز النسخة الاحتياطية (بدون مفاتيح API)…"
+
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = runCatching { app.api.exportBackupZip() }
+                        .getOrElse { BackupRestoreHelper.buildLocalFallbackBackupZip(this@ApiKeysSettingsActivity, app.keyStore) }
+                    contentResolver.openOutputStream(destUri)?.use { os ->
+                        os.write(bytes)
+                        os.flush()
+                    } ?: error("تعذّر فتح مسار الحفظ المختار")
+                    bytes.size
+                }
+            }
+            result.onSuccess { sizeBytes ->
+                val kb = (sizeBytes / 1024.0).coerceAtLeast(0.1)
+                binding.tvBackupStatus.setTextColor(0xFF34D399.toInt())
+                binding.tvBackupStatus.text = String.format(
+                    Locale.US,
+                    "✓ تم تصدير النسخة الاحتياطية بأمان (%.1f KB) بدون أي مفاتيح API.",
+                    kb,
+                )
+            }.onFailure { err ->
+                binding.tvBackupStatus.setTextColor(0xFFF87171.toInt())
+                binding.tvBackupStatus.text = "✗ فشل التصدير: ${err.message}"
+            }
+            binding.btnExportBackup.isEnabled = true
+        }
+    }
+
+    private fun confirmAndRestoreBackup(srcUri: Uri) {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
+                        ?: error("تعذّر قراءة الملف")
+                }
+            }
+            val bytes = loaded.getOrElse { err ->
+                binding.tvBackupStatus.visibility = View.VISIBLE
+                binding.tvBackupStatus.setTextColor(0xFFF87171.toInt())
+                binding.tvBackupStatus.text = "✗ ${err.message}"
+                return@launch
+            }
+            val check = BackupRestoreHelper.validateBackupZip(bytes)
+            if (!check.valid) {
+                binding.tvBackupStatus.visibility = View.VISIBLE
+                binding.tvBackupStatus.setTextColor(0xFFF87171.toInt())
+                binding.tvBackupStatus.text = "✗ ${check.error}"
+                return@launch
+            }
+
+            MaterialAlertDialogBuilder(this@ApiKeysSettingsActivity)
+                .setTitle("استعادة نسخة احتياطية")
+                .setMessage(
+                    "سيتم استعادة البيانات التالية (${check.entries.size} ملفات):\n${check.entries.joinToString("، ")}\n\nلن تُستبدل مفاتيح API المحفوظة محلياً. هل تريد المتابعة؟",
+                )
+                .setPositiveButton("استعادة الآن") { _, _ ->
+                    binding.btnImportBackup.isEnabled = false
+                    binding.tvBackupStatus.visibility = View.VISIBLE
+                    binding.tvBackupStatus.setTextColor(0xFF94A3B8.toInt())
+                    binding.tvBackupStatus.text = "جارٍ التحقق والاستعادة…"
+                    lifecycleScope.launch {
+                        val coreReport = runCatching { app.api.importBackupZip(bytes) }.getOrNull()
+                        val localOk = withContext(Dispatchers.IO) {
+                            BackupRestoreHelper.applyNonSecretUiConfigFromZip(
+                                this@ApiKeysSettingsActivity,
+                                bytes,
+                                app.keyStore,
+                            )
+                        }
+                        if (coreReport != null) {
+                            binding.tvBackupStatus.setTextColor(0xFF34D399.toInt())
+                            binding.tvBackupStatus.text =
+                                "✓ تمت الاستعادة بنجاح (${coreReport.nodesCount} عقد ذاكرة • ${coreReport.sessionsCount} محادثات • ${coreReport.skillsCount} مهارات)."
+                        } else if (localOk) {
+                            binding.tvBackupStatus.setTextColor(0xFF34D399.toInt())
+                            binding.tvBackupStatus.text = "✓ تمت استعادة المظهر والمهام المجدولة محلياً (مُعطّلة افتراضياً للأمان)."
+                        } else {
+                            binding.tvBackupStatus.setTextColor(0xFFF87171.toInt())
+                            binding.tvBackupStatus.text = "✗ تعذّر تطبيق النسخة الاحتياطية على النواة."
+                        }
+                        binding.btnImportBackup.isEnabled = true
+                    }
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+        }
+    }
+
+    private fun checkAppUpdates() {
+        binding.btnCheckUpdates.isEnabled = false
+        binding.tvUpdateStatus.visibility = View.VISIBLE
+        binding.tvUpdateStatus.setTextColor(0xFF94A3B8.toInt())
+        binding.tvUpdateStatus.text = "جارٍ فحص آخر إصدار على GitHub…"
+
+        lifecycleScope.launch {
+            runCatching { UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME) }
+                .onSuccess { res ->
+                    if (res.updateAvailable) {
+                        binding.tvUpdateStatus.setTextColor(0xFF34D399.toInt())
+                        binding.tvUpdateStatus.text = "🎉 يتوفر إصدار جديد: ${res.latest.tagName}"
+                        val targetUrl = res.latest.apkDownloadUrl ?: res.latest.htmlUrl
+                        val notes = res.latest.notes.ifBlank { "تحسينات عامة وإصلاحات." }.take(900)
+                        MaterialAlertDialogBuilder(this@ApiKeysSettingsActivity)
+                            .setTitle("تحديث جديد متاح • ${res.latest.tagName}")
+                            .setMessage("الإصدار الحالي: v${res.currentVersion}\nالإصدار الأحدث: ${res.latest.tagName}\n\n$notes")
+                            .setPositiveButton("تحميل التحديث (APK)") { _, _ ->
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                }.onFailure {
+                                    Toast.makeText(this@ApiKeysSettingsActivity, targetUrl, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            .setNegativeButton("لاحقاً", null)
+                            .show()
+                    } else {
+                        binding.tvUpdateStatus.setTextColor(0xFF34D399.toInt())
+                        binding.tvUpdateStatus.text = "✓ لديك أحدث إصدار (v${res.currentVersion})."
+                    }
+                }
+                .onFailure { err ->
+                    binding.tvUpdateStatus.setTextColor(0xFFFBBF24.toInt())
+                    binding.tvUpdateStatus.text = "تعذّر فحص التحديثات: ${err.message}"
+                }
+            binding.btnCheckUpdates.isEnabled = true
         }
     }
 

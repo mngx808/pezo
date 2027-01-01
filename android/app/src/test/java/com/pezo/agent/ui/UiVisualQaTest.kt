@@ -758,4 +758,98 @@ class UiVisualQaTest {
         assertTrue("Studio save button overlaps nav bar! bottom=${studioSaveBounds[3]}", studioSaveBounds[3] <= SCREEN_H - NAV_BAR_H)
         renderWithSystemBars(studioRoot, "17_phase2_appearance_studio.png")
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ar-w360dp-h780dp-xxhdpi")
+    fun renderAndVerify13Phase3Features() {
+        // 1) MainActivity: Context Meter, thumbnail chip, Live Step Bar + Stop, /slash popover & Arabic drawer
+        val mainCtrl = Robolectric.buildActivity(MainActivity::class.java).create().start().visible()
+        val main = mainCtrl.get()
+        main.applyUiConfig(UiConfigItem(themePreset = "paper", bubbleStyle = "rounded", showMascot = true))
+        main.updateContextMeter(42, 6720)
+
+        val thumbBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(13, 148, 136))
+        }
+        val thumbPng = java.io.ByteArrayOutputStream().use {
+            thumbBmp.compress(Bitmap.CompressFormat.PNG, 90, it)
+            it.toByteArray()
+        }
+        main.stageAttachmentPayload(
+            com.pezo.agent.api.ChatAttachmentPayload(
+                kind = "image",
+                name = "diagram.jpg",
+                mimeType = "image/jpeg",
+                base64Data = AttachmentHelper.compressImageBytesToBase64(thumbPng),
+            ),
+        )
+
+        main.setTurnActiveState(true)
+        main.renderLiveSteps(
+            com.pezo.agent.api.ChatProgressSnapshot(
+                turnId = "qa-p3",
+                active = true,
+                currentStepLabel = "📄 قراءة المصدر...",
+                steps = listOf(
+                    com.pezo.agent.api.ExecutionStepItem(0, "🔍", "web_search", "جاري البحث...", "Pezo v0.8.0", "done"),
+                    com.pezo.agent.api.ExecutionStepItem(1, "📄", "web_fetch", "قراءة المصدر...", "github.com", "running"),
+                ),
+            ),
+        )
+        main.updateSlashSuggestions("/")
+
+        val mainRoot = simulateInsetsAndLayout(main)
+        val meterB = viewBoundsInRoot(main.binding.llContextMeterBar, mainRoot)
+        val stopB = viewBoundsInRoot(main.binding.btnSend, mainRoot)
+        val stepB = viewBoundsInRoot(main.binding.liveStepBar, mainRoot)
+        assertTrue("Context meter overlaps status bar! top=${meterB[1]}", meterB[1] >= STATUS_BAR_H)
+        assertTrue("Stop button trapped behind nav bar! bottom=${stopB[3]}", stopB[3] <= SCREEN_H - NAV_BAR_H)
+        assertTrue("Live step bar must be visible", main.binding.liveStepBar.visibility == View.VISIBLE && stepB[3] <= SCREEN_H - NAV_BAR_H)
+        assertEquals(View.VISIBLE, main.binding.slashCommandPopover.visibility)
+        assertTrue(main.isTurnActive && main.binding.btnSend.isEnabled)
+        renderWithSystemBars(mainRoot, "18_phase3_chat_steps_slash.png")
+
+        // Drawer check: navScheduledTasks visible and navApiKeys still above nav bar
+        main.binding.drawerLayout.openDrawer(GravityCompat.START, false)
+        val drawerRoot = simulateInsetsAndLayout(main)
+        val navKeysB = viewBoundsInRoot(main.binding.navApiKeys, drawerRoot)
+        assertEquals(View.VISIBLE, main.binding.navScheduledTasks.visibility)
+        assertTrue("Drawer navApiKeys trapped behind nav bar! bottom=${navKeysB[3]}", navKeysB[3] <= SCREEN_H - NAV_BAR_H)
+
+        // 2) ScheduledTasksActivity
+        val appCtx = main.applicationContext
+        com.pezo.agent.worker.ScheduledTasksStore.saveAll(
+            appCtx,
+            listOf(
+                com.pezo.agent.api.ScheduledTaskItem(
+                    id = "sched_qa_1",
+                    title = "ملخص يومي",
+                    prompt = "/تلخيص آخر التحديثات",
+                    scheduleKind = "interval",
+                    intervalMinutes = 1440L,
+                    enabled = false,
+                ),
+            ),
+        )
+        val schedCtrl = Robolectric.buildActivity(ScheduledTasksActivity::class.java).create().start().visible()
+        val sched = schedCtrl.get()
+        val schedRoot = simulateInsetsAndLayout(sched)
+        val schedToolbarB = viewBoundsInRoot(sched.binding.toolbarScheduled, schedRoot)
+        val schedAddB = viewBoundsInRoot(sched.binding.btnAddScheduledTask, schedRoot)
+        assertTrue("Scheduled toolbar overlaps status bar! top=${schedToolbarB[1]}", schedToolbarB[1] >= STATUS_BAR_H)
+        assertTrue("Scheduled Add button overlaps nav bar! bottom=${schedAddB[3]}", schedAddB[3] <= SCREEN_H - NAV_BAR_H)
+        assertEquals(View.VISIBLE, sched.binding.tvScheduledSafetyBanner.visibility)
+        renderWithSystemBars(schedRoot, "19_phase3_scheduled_tasks.png")
+
+        // 3) ApiKeysSettingsActivity: Backup/Restore & Update Checker cards
+        val keysCtrl = Robolectric.buildActivity(ApiKeysSettingsActivity::class.java).create().start().visible()
+        val keys = keysCtrl.get()
+        val keysRoot = simulateInsetsAndLayout(keys)
+        assertEquals(View.VISIBLE, keys.binding.cardBackupRestore.visibility)
+        assertEquals(View.VISIBLE, keys.binding.cardUpdates.visibility)
+        assertTrue(keys.binding.tvCurrentVersion.text.toString().contains("0.8.0"))
+        val saveB = viewBoundsInRoot(keys.binding.btnSaveKeys, keysRoot)
+        assertTrue("Save button overlaps nav bar! bottom=${saveB[3]}", saveB[3] <= SCREEN_H - NAV_BAR_H)
+        renderWithSystemBars(keysRoot, "20_phase3_backup_updates.png")
+    }
 }

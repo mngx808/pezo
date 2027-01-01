@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="pezo_exports" path="exports/" />
+    <cache-path name="pezo_camera" path="camera/" />
+    <cache-path name="pezo_cache" path="." />
+    <files-path name="pezo_files" path="." />
+    <external-files-path name="pezo_ext_files" path="." />
+</paths>

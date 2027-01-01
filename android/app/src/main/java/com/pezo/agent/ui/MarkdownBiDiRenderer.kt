@@ -275,14 +275,59 @@ object MarkdownBiDiRenderer {
             setTypeface(null, Typeface.BOLD)
             isClickable = true
             isFocusable = true
-            setPadding((8 * dp).toInt(), (2 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
+            setPadding((7 * dp).toInt(), (2 * dp).toInt(), (7 * dp).toInt(), (2 * dp).toInt())
             setOnClickListener {
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("code", code))
                 Toast.makeText(ctx, "تم نسخ الكود", Toast.LENGTH_SHORT).show()
             }
         }
+        val ext = ArtifactExporter.extensionForLanguage(language)
+        val saveTv = TextView(ctx).apply {
+            text = "حفظ"
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            isClickable = true
+            isFocusable = true
+            setPadding((7 * dp).toInt(), (2 * dp).toInt(), (7 * dp).toInt(), (2 * dp).toInt())
+            setOnClickListener {
+                val outcome = ArtifactExporter.exportToDownloads(
+                    context = ctx,
+                    baseName = "pezo_code_$ext",
+                    extension = ext,
+                    bytes = code.toByteArray(Charsets.UTF_8),
+                    mimeType = "text/plain",
+                )
+                if (outcome.ok) {
+                    Toast.makeText(ctx, "تم الحفظ في: ${outcome.displayPath}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(ctx, "فشل الحفظ: ${outcome.error}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val shareTv = TextView(ctx).apply {
+            text = "مشاركة"
+            setTextColor(Color.parseColor("#A78BFA"))
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            isClickable = true
+            isFocusable = true
+            setPadding((7 * dp).toInt(), (2 * dp).toInt(), (7 * dp).toInt(), (2 * dp).toInt())
+            setOnClickListener {
+                val share = ArtifactExporter.buildShareIntent(
+                    context = ctx,
+                    baseName = "pezo_code",
+                    extension = ext,
+                    bytes = code.toByteArray(Charsets.UTF_8),
+                    mimeType = "text/plain",
+                )
+                runCatching { ctx.startActivity(share) }
+            }
+        }
         header.addView(langTv)
+        header.addView(saveTv)
+        header.addView(shareTv)
         header.addView(copyTv)
 
         val scroll = HorizontalScrollView(ctx).apply {

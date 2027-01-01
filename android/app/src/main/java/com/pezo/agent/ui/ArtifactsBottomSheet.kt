@@ -136,6 +136,53 @@ class ArtifactsBottomSheet(
             card.addView(titleTv)
             card.addView(subTv)
 
+            if (art.category != ArtifactCategory.LINK) {
+                val actionsRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, (6 * dp).toInt(), 0, 0)
+                }
+                val payload = resolveArtifactExport(art)
+                if (payload != null) {
+                    val (ext, bytes, mime) = payload
+                    val saveBtn = TextView(ctx).apply {
+                        text = "💾 حفظ في Downloads/Pezo"
+                        setTextColor(colors.accent)
+                        textSize = 11f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding((8 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                        background = PezoThemeEngine.createRoundedBox(colors.pillBg, colors.accent, 8f, dp, 0.8f)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = (6 * dp).toInt() }
+                        setOnClickListener {
+                            val out = ArtifactExporter.exportToDownloads(ctx, art.title, ext, bytes, mime)
+                            android.widget.Toast.makeText(
+                                ctx,
+                                if (out.ok) "تم الحفظ في: ${out.displayPath}" else "فشل الحفظ: ${out.error}",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                    val shareBtn = TextView(ctx).apply {
+                        text = "📤 مشاركة"
+                        setTextColor(colors.primary)
+                        textSize = 11f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding((8 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                        background = PezoThemeEngine.createRoundedBox(colors.iconCircleBg, colors.stroke, 8f, dp, 0.8f)
+                        setOnClickListener {
+                            runCatching {
+                                ctx.startActivity(ArtifactExporter.buildShareIntent(ctx, art.title, ext, bytes, mime))
+                            }
+                        }
+                    }
+                    actionsRow.addView(saveBtn)
+                    actionsRow.addView(shareBtn)
+                    card.addView(actionsRow)
+                }
+            }
+
             card.setOnClickListener {
                 when (art.category) {
                     ArtifactCategory.DOC -> {
@@ -175,6 +222,30 @@ class ArtifactsBottomSheet(
         }
     }
 
+    private fun resolveArtifactExport(art: SessionArtifact): Triple<String, ByteArray, String>? {
+        return when (art.category) {
+            ArtifactCategory.DOC -> {
+                val md = art.markdownContent ?: return null
+                Triple("md", md.toByteArray(Charsets.UTF_8), "text/markdown")
+            }
+            ArtifactCategory.IMAGE_SVG -> {
+                if (!art.imageB64.isNullOrBlank()) {
+                    val bytes = runCatching { Base64.decode(art.imageB64, Base64.DEFAULT) }.getOrNull() ?: return null
+                    Triple("png", bytes, "image/png")
+                } else if (!art.svgXml.isNullOrBlank()) {
+                    Triple("svg", art.svgXml.toByteArray(Charsets.UTF_8), "image/svg+xml")
+                } else {
+                    null
+                }
+            }
+            ArtifactCategory.CODE_DIFF -> {
+                val diff = art.diffItem?.diff ?: return null
+                Triple("diff", diff.toByteArray(Charsets.UTF_8), "text/plain")
+            }
+            ArtifactCategory.LINK -> null
+        }
+    }
+
     private fun previewVisualArtifact(art: SessionArtifact) {
         val ctx = requireContext()
         val iv = ImageView(ctx).apply {
@@ -199,11 +270,26 @@ class ArtifactsBottomSheet(
                 loader.enqueue(ImageRequest.Builder(ctx).data(f).target(iv).build())
             }
         }
-        MaterialAlertDialogBuilder(ctx)
+        val builder = MaterialAlertDialogBuilder(ctx)
             .setTitle(art.title)
             .setView(iv)
             .setNegativeButton("إغلاق", null)
-            .show()
+        resolveArtifactExport(art)?.let { (ext, bytes, mime) ->
+            builder.setPositiveButton("حفظ في Downloads/Pezo") { _, _ ->
+                val out = ArtifactExporter.exportToDownloads(ctx, art.title, ext, bytes, mime)
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (out.ok) "تم الحفظ في: ${out.displayPath}" else "فشل الحفظ: ${out.error}",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+            builder.setNeutralButton("مشاركة") { _, _ ->
+                runCatching {
+                    ctx.startActivity(ArtifactExporter.buildShareIntent(ctx, art.title, ext, bytes, mime))
+                }
+            }
+        }
+        builder.show()
     }
 
     override fun onDestroyView() {

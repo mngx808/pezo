@@ -650,6 +650,52 @@ impl AppControlManager {
         Ok(cfg.clone())
     }
 
+    /// Replaces the live `ui_config.json` from a validated backup archive.
+    pub fn replace_ui_config(&self, mut incoming: UiConfig) -> Result<UiConfig> {
+        incoming.font_scale = incoming.font_scale.clamp(0.8, 1.4);
+        incoming.speech_rate = incoming.speech_rate.clamp(0.6, 1.8);
+        incoming.stm_capacity_threshold = incoming.stm_capacity_threshold.clamp(10, 15);
+        let mut cfg = self
+            .ui
+            .write()
+            .map_err(|_| PezoError::Tool("ui config lock poisoned".into()))?;
+        incoming.revision = cfg.revision.max(incoming.revision).saturating_add(1);
+        *cfg = incoming.clone();
+        save_json(&self.ui_path, &*cfg)?;
+        Ok(incoming)
+    }
+
+    /// Replaces the model registry from a non-secret backup while preserving any locally stored
+    /// custom-provider API keys for matching provider IDs.
+    pub fn replace_model_registry_non_secret(&self, mut incoming: ModelRegistryConfig) -> Result<()> {
+        let mut reg = self
+            .models
+            .write()
+            .map_err(|_| PezoError::Tool("model registry lock poisoned".into()))?;
+        let existing_keys: HashMap<String, String> = reg
+            .custom_providers
+            .iter()
+            .filter(|p| !p.api_key.trim().is_empty())
+            .map(|p| (p.id.to_lowercase(), p.api_key.clone()))
+            .collect();
+        for cp in &mut incoming.custom_providers {
+            if cp.api_key.trim().is_empty() {
+                if let Some(local_key) = existing_keys.get(&cp.id.to_lowercase()) {
+                    cp.api_key = local_key.clone();
+                }
+            } else {
+                // Never overwrite local keys with unexpected values from a non-secret backup
+                cp.api_key = existing_keys
+                    .get(&cp.id.to_lowercase())
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+        *reg = incoming;
+        save_json(&self.models_path, &*reg)?;
+        Ok(())
+    }
+
     /// Built-in structured map of every screen, button, and setting inside Pezo.
     pub fn app_guide(&self, query: Option<&str>) -> Vec<AppGuideEntry> {
         let all = vec![
@@ -742,6 +788,15 @@ impl AppControlManager {
                 location: "القائمة الجانبية → استوديو المظهر والألوان أو زر المظهر أعلى مربع الكتابة".into(),
                 how_to: "بدّل بين الثيمات الفاتحة (أبيض نقي، كريمي، سماوي) والداكنة (داكن، زمردي) أو تلقائي حسب النظام، وعدّل شكل الفقاعات والكثافة وحجم الخط وتميمة بيزو التفاعلية مع مزامنة فورية.".into(),
                 keywords: vec!["مظهر".into(), "ألوان".into(), "ثيم".into(), "فاتح".into(), "داكن".into(), "فقاعات".into(), "خط".into(), "appearance".into(), "theme".into(), "studio".into(), "paper".into(), "ivory".into(), "sky".into()],
+            },
+            AppGuideEntry {
+                id: "scheduled_tasks".into(),
+                title_ar: "المهام المجدولة (WorkManager)".into(),
+                title_en: "Scheduled Background Tasks".into(),
+                screen: "scheduled_tasks".into(),
+                location: "القائمة الجانبية → المهام المجدولة".into(),
+                how_to: "أنشئ مهاماً مجدولة (يومية، أسبوعية، كل ساعة، أو لمرة واحدة) وفعّلها أو أوقفها. عند وجود 0 مهام مفعّلة لا يعمل أي عامل في الخلفية ولا يوقظ التطبيق نفسه.".into(),
+                keywords: vec!["مهام مجدولة".into(), "جدولة".into(), "تذكير".into(), "خلفية".into(), "scheduled".into(), "cron".into(), "workmanager".into()],
             },
         ];
 

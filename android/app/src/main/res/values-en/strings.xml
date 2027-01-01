@@ -70,4 +70,24 @@
     <string name="wakelock_release">Release WakeLock</string>
     <string name="action_exit">Exit</string>
     <string name="scroll_to_bottom">Scroll to latest</string>
+    <string name="attach_sheet_title">Attach Media &amp; Files</string>
+    <string name="attach_camera">Camera</string>
+    <string name="attach_image">Photos</string>
+    <string name="attach_pdf">PDF</string>
+    <string name="attach_code">Code/Txt</string>
+    <string name="attach_url">URL</string>
+    <string name="action_stop_turn">Stop Now</string>
+    <string name="drawer_chats_title">Chats</string>
+    <string name="drawer_new_chat">New Chat +</string>
+    <string name="drawer_search_chats">Search chats…</string>
+    <string name="drawer_archived_chats">Archived Chats</string>
+    <string name="action_rename">Rename</string>
+    <string name="context_compress_btn">Compress</string>
+    <string name="slash_commands_title">Quick Commands &amp; Skills (/)</string>
+    <string name="scheduled_tasks_title">Scheduled Tasks</string>
+    <string name="backup_section_title">Local Backup &amp; Restore</string>
+    <string name="backup_export_btn">Export Backup</string>
+    <string name="backup_import_btn">Restore Backup</string>
+    <string name="updates_section_title">Updates &amp; App Version</string>
+    <string name="updates_check_btn">Check for Updates</string>
 </resources>

@@ -452,13 +452,32 @@ class ChatAdapter(
             .setTitle("معاينة الصورة")
             .setView(iv)
             .setPositiveButton("حفظ PNG") { _, _ ->
-                runCatching {
-                    val out = File(context.getExternalFilesDir(null) ?: context.filesDir, "pezo_img_${System.currentTimeMillis()}.png")
-                    FileOutputStream(out).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
-                    Toast.makeText(context, "تم الحفظ: ${out.name}", Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(context, "فشل الحفظ: ${it.message}", Toast.LENGTH_SHORT).show()
+                val baos = java.io.ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                val outcome = ArtifactExporter.exportToDownloads(
+                    context = context,
+                    baseName = "pezo_image",
+                    extension = "png",
+                    bytes = baos.toByteArray(),
+                    mimeType = "image/png",
+                )
+                if (outcome.ok) {
+                    Toast.makeText(context, "تم الحفظ في: ${outcome.displayPath}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "فشل الحفظ: ${outcome.error}", Toast.LENGTH_SHORT).show()
                 }
+            }
+            .setNeutralButton("مشاركة") { _, _ ->
+                val baos = java.io.ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                val share = ArtifactExporter.buildShareIntent(
+                    context = context,
+                    baseName = "pezo_image",
+                    extension = "png",
+                    bytes = baos.toByteArray(),
+                    mimeType = "image/png",
+                )
+                runCatching { context.startActivity(share) }
             }
             .setNegativeButton("إغلاق", null)
             .show()
@@ -476,13 +495,30 @@ class ChatAdapter(
             .setTitle("معاينة الرسم التخطيطي (SVG)")
             .setView(iv)
             .setPositiveButton("حفظ SVG") { _, _ ->
-                runCatching {
-                    val dest = File(context.getExternalFilesDir(null) ?: context.filesDir, "pezo_diagram_${System.currentTimeMillis()}.svg")
-                    svgFile.copyTo(dest, overwrite = true)
-                    Toast.makeText(context, "تم الحفظ: ${dest.name}", Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(context, "فشل الحفظ: ${it.message}", Toast.LENGTH_SHORT).show()
+                val bytes = runCatching { svgFile.readBytes() }.getOrDefault(ByteArray(0))
+                val outcome = ArtifactExporter.exportToDownloads(
+                    context = context,
+                    baseName = "pezo_diagram",
+                    extension = "svg",
+                    bytes = bytes,
+                    mimeType = "image/svg+xml",
+                )
+                if (outcome.ok) {
+                    Toast.makeText(context, "تم الحفظ في: ${outcome.displayPath}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "فشل الحفظ: ${outcome.error}", Toast.LENGTH_SHORT).show()
                 }
+            }
+            .setNeutralButton("مشاركة") { _, _ ->
+                val bytes = runCatching { svgFile.readBytes() }.getOrDefault(ByteArray(0))
+                val share = ArtifactExporter.buildShareIntent(
+                    context = context,
+                    baseName = "pezo_diagram",
+                    extension = "svg",
+                    bytes = bytes,
+                    mimeType = "image/svg+xml",
+                )
+                runCatching { context.startActivity(share) }
             }
             .setNegativeButton("إغلاق", null)
             .show()

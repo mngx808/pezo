@@ -11,7 +11,7 @@
 |---|---|---|
 | **Phase 1** | المحرك الأساسي، البحث الحقيقي في الإنترنت وإصلاح جميع أعطال الجهاز | ✅ مكتملة ومُتحقق منها (Completed & Verified) |
 | **Phase 2** | واجهة فاتحة بمستوى Antigravity، استوديو المظهر، البطاقات التفاعلية، وإصلاح التشغيل التلقائي + WakeLock | ✅ مكتملة ومُتحقق منها (Completed & Verified) |
-| **Phase 3** | القوة الكاملة للوكيل وإصدار `v0.8.0` النهائي | ⏳ جاهز للتنفيذ (التالي) |
+| **Phase 3** | القوة الكاملة للوكيل وإصدار `v0.8.0` النهائي | ✅ مكتملة ومُتحقق منها — تم إصدار v0.8.0 (Completed & Verified — v0.8.0 Released) |
 
 > **إثبات التحقق الآلي للمرحلة الأولى (Phase 1 Verification):**
 > - **اختبارات Rust (`cargo test --workspace`):** `37 passed; 0 failed` (تشمل البحث الحي `web_search`، السقوط الاحتياطي عند `202`/`429`، الأصوات الـ 6 وتنقية المسارات/Markdown، قواعد منع تخمين الاسم ومنع المسارات الخام، رفض MCP غير المصادق `github`/`canva`، وتوجيه المزودين المخصصين).
@@ -20,7 +20,11 @@
 > **إثبات التحقق الآلي للمرحلة الثانية (Phase 2 Verification):**
 > - **اختبارات Rust (`cargo test --workspace`):** `38 passed; 0 failed` (تُضاف `phase2_light_dark_presets_bubble_style_and_mascot_persist` مع الحفاظ الكامل على جميع اختبارات المرحلة الأولى، وإرجاع `code_diffs` و`web_sources` في `ChatReply`).
 > - **اختبارات Android (`gradle --no-daemon testDebugUnitTest`):** `26 passed; 0 failed; 0 errors; 0 skipped` (`PezoForegroundServiceTest`: 2، `MarkdownBiDiRendererTest`: 3، `SessionArtifactStoreTest`: 1، `UiVisualQaTest`: 10 تشمل Light `Paper`/`Ivory`/`Sky` وDark `Obsidian`/`Emerald` بتباين WCAG >= 4.5 و`AppearanceStudioActivity` وبطاقات المستند/الفرق و`📚 N`، `VoiceAndSpeechTest`: 6، `BrowserOmniboxTest`: 2، `PezoApiClientTest`: 1، `SmartKeyDetectorTest`: 1).
-> - **ملاحظة صادقة:** التحقق تم آلياً عبر `cargo test` وRobolectric وGitHub Actions CI (لم يُجرَ اختبار على هاتف فعلي داخل هذه البيئة).
+>
+> **إثبات التحقق الآلي للمرحلة الثالثة وإصدار `v0.8.0` (Phase 3 Verification):**
+> - **اختبارات Rust (`cargo test --workspace`):** `47 passed; 0 failed; 0 ignored` (تشمل `attachments` للصور و`/FlateDecode` PDF واقتطاع UTF-8، و`turn_tracker` و`phase3_cancel_aborts_turn_immediately_without_running_tools`، وضغط السياق وأوامر `/slash`، و`backup` بدون تسريب مفاتيح API ومنع Zip-Slip، و`phase3_http_endpoints_work_end_to_end`).
+> - **اختبارات Android (`gradle --no-daemon testDebugUnitTest`):** `36 passed; 0 failed; 0 errors; 0 skipped` (`Phase3FeaturesTest`: 6، `ScheduledTasksSafetyTest`: 3، `UiVisualQaTest`: 11 تشمل `renderAndVerify13Phase3Features` واللقطات `18`–`20`، `VoiceAndSpeechTest`: 6، `MarkdownBiDiRendererTest`: 3، `PezoForegroundServiceTest`: 2، `BrowserOmniboxTest`: 2، `SessionArtifactStoreTest`: 1، `PezoApiClientTest`: 1، `SmartKeyDetectorTest`: 1).
+> - **ملاحظة صادقة:** التحقق تم آلياً عبر `cargo test` وRobolectric Visual QA وGitHub Actions CI (لم يُجرَ اختبار على هاتف فعلي داخل هذه البيئة).
 
 ---
 
@@ -82,10 +86,11 @@
 
 ---
 
-## Phase 3 — Full Agentic Power & v0.8.0 Release (النهائي)
-- مرفقات `+` الكاملة (صور لموديلات VL، استخراج نص PDF، ملفات كود/نص).
-- تصدير ملفات الـ Artifacts وميزة Android "Share to Pezo".
-- شريط خطوات تنفيذ الوكيل الحي + زر إيقاف فوري (Stop).
-- بحث وتعدد المحادثات + عداد استخدام السياق وزر الضغط (Compress).
-- أوامر `/slash` للمهارات، ومهام مجدولة عبر `WorkManager`.
-- نسخ احتياطي واستعادة محلية لـ `pezo_brain.db`، وفاحص تحديثات داخل التطبيق، وإصدار `v0.8.0` النهائي.
+## Phase 3 — Full Agentic Power & v0.8.0 Release (مكتملة ✅ — تم إصدار v0.8.0)
+- مرفقات `+` الكاملة (كاميرا، صور مصغرة لموديلات VL بضغط آمن، استخراج نصوص PDF بما يشمل `/FlateDecode`، وملفات كود/نص مع حارس الحجم وUTF-8).
+- استقبال Android "Share to Pezo" (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) + تصدير الـ Artifacts إلى `Downloads/Pezo/` أو المشاركة عبر `FileProvider` بنقرة واحدة.
+- شريط خطوات تنفيذ الوكيل الحي القابل للتوسيع + زر إيقاف فوري أحمر (`Stop`) يقطع تيار HTTP/LLM ويلغي الأدوات المعلقة فوراً بدون تعليق الواجهة.
+- إدارة متعددة للمحادثات (جديد، بحث في العناوين والمحتوى، إعادة تسمية، حذف بتأكيد، وتواريخ) + عداد استخدام السياق (`%` والتوكنات) وزر **ضغط السياق**.
+- قائمة أوامر ومهارات سريعة `/slash` عائمة (`/تلخيص`, `/بحث`, `/فحص`, `/فلتر`, `/مهمة`, `/ضغط` + مهارات `pezo_brain.db`).
+- شاشة المهام المجدولة عبر `WorkManager` مع التزام أمني صارم: عند **0 مهام نشطة** لا يعمل أي عامل في الخلفية ولا يفتح بيزو تلقائياً.
+- نسخ احتياطي واستعادة محلية بصيغة `.zip` عبر SAF (بدون تصدير أي مفتاح API خام ومع حماية Zip-Slip) + فاحص تحديثات GitHub Releases + جاهزية CI لتوقيع Keystore الثابت مع سقوط آمن لـ debug signing.

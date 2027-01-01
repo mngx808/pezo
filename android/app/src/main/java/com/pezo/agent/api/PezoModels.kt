@@ -106,6 +106,9 @@ data class ChatResponse(
     val pendingStmCount: Int = 0,
     val codeDiffs: List<SelfFileDiffItem> = emptyList(),
     val webSources: List<WebSearchItem> = emptyList(),
+    val executionSteps: List<ExecutionStepItem> = emptyList(),
+    val contextUsagePercent: Int = 0,
+    val estimatedTokens: Int = 0,
 )
 
 data class ChatSessionItem(
@@ -437,4 +440,70 @@ data class WebSearchResponse(
     val tierUsed: String,
     val providerUsed: String,
     val results: List<WebSearchItem>,
+)
+
+data class ExecutionStepItem(
+    val index: Int = 0,
+    val icon: String = "⚙️",
+    val tool: String = "",
+    val labelAr: String = "",
+    val detail: String = "",
+    val status: String = "running",
+)
+
+data class ChatProgressSnapshot(
+    val turnId: String = "",
+    val sessionId: String = "",
+    val active: Boolean = false,
+    val cancelled: Boolean = false,
+    val currentStepLabel: String = "",
+    val steps: List<ExecutionStepItem> = emptyList(),
+)
+
+data class SessionContextStatsItem(
+    val sessionId: String,
+    val messageCount: Int,
+    val estimatedTokens: Int,
+    val maxContextTokens: Int,
+    val usagePercent: Int,
+    val hasSummary: Boolean,
+)
+
+data class CompressContextResultItem(
+    val sessionId: String,
+    val compressedMessages: Int,
+    val keptMessages: Int,
+    val tokensBefore: Int,
+    val tokensAfter: Int,
+    val summary: String,
+)
+
+data class SlashCommandItem(
+    val command: String,
+    val label: String,
+    val description: String,
+    val kind: String = "builtin",
+    val instructions: String = "",
+)
+
+data class ScheduledTaskItem(
+    val id: String,
+    val title: String,
+    val prompt: String,
+    val scheduleKind: String = "daily",
+    val intervalMinutes: Long = 1440L,
+    val enabled: Boolean = false,
+    val lastRunAt: String? = null,
+    val lastResult: String? = null,
+    val lastStatus: String? = null,
+)
+
+data class BackupRestoreReportItem(
+    val restoredBrain: Boolean,
+    val restoredUiConfig: Boolean,
+    val restoredState: Boolean,
+    val restoredSettings: Boolean,
+    val nodesCount: Int,
+    val sessionsCount: Int,
+    val skillsCount: Int,
 )

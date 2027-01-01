@@ -47,6 +47,9 @@ pub enum PezoError {
         max_retries: u32,
         last_error: String,
     },
+
+    #[error("request cancelled: {0}")]
+    Cancelled(String),
 }
 
 pub type Result<T> = std::result::Result<T, PezoError>;

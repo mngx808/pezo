@@ -13,6 +13,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -20,6 +21,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -29,6 +31,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pezo.agent.PezoApp
 import com.pezo.agent.R
 import com.pezo.agent.api.ChatAttachmentPayload
+import com.pezo.agent.api.ChatProgressSnapshot
 import com.pezo.agent.api.ChatSessionItem
 import com.pezo.agent.api.ConsolidationReportItem
 import com.pezo.agent.api.CustomProviderItem
@@ -36,6 +39,7 @@ import com.pezo.agent.api.McpServerItem
 import com.pezo.agent.api.PulseModelItem
 import com.pezo.agent.api.PulseScanReport
 import com.pezo.agent.api.SelfFileDiffItem
+import com.pezo.agent.api.SlashCommandItem
 import com.pezo.agent.api.UiConfigItem
 import com.pezo.agent.api.UiNavigationActionItem
 import com.pezo.agent.api.WebSearchItem
@@ -46,6 +50,8 @@ import com.pezo.agent.voice.PezoVoiceCatalog
 import com.pezo.agent.voice.TtsPhase
 import com.pezo.agent.voice.VoiceController
 import com.pezo.agent.worker.PezoCheckpointWorker
+import com.pezo.agent.worker.ScheduledTaskScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,6 +59,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 
@@ -60,6 +67,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_PREFILL_PROMPT = "prefill_prompt"
+        const val MAX_LOCAL_CONTEXT_TOKENS = 16_000
     }
 
     internal lateinit var binding: ActivityMainBinding
@@ -79,8 +87,20 @@ class MainActivity : AppCompatActivity() {
     private var startupSyncJob: Job? = null
     private var lastSeenKeysRevision: Long = 0L
 
+    // Phase 3: Live Execution Step Bar + Instant Stop state
+    internal var isTurnActive = false
+    private var activeChatJob: Job? = null
+    private var stepPollJob: Job? = null
+    private var activeTurnId: String? = null
+    private var liveStepsExpanded = false
+    private var lastProgressSnapshot: ChatProgressSnapshot? = null
+
+    // Phase 3: Camera temp URI & /slash quick commands
+    private var pendingCameraUri: android.net.Uri? = null
+    internal var slashCommands: List<SlashCommandItem> = defaultSlashCommands()
+
     private var lastPulseReport: PulseScanReport? = null
-    private val stagedAttachments = ArrayList<ChatAttachmentPayload>()
+    internal val stagedAttachments = ArrayList<ChatAttachmentPayload>()
 
     // Live dictation & voice clip state
     private var isVoiceBarActive = false
@@ -111,6 +131,15 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val takePhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val uri = pendingCameraUri
+            pendingCameraUri = null
+            if (success && uri != null) {
+                stageUriAttachment(uri, "image")
+            }
+        }
 
     private val pickImageLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -167,32 +196,88 @@ class MainActivity : AppCompatActivity() {
         renderDrawerModePills()
         refreshBottomModelPills()
         updateArtifactsPill()
+        updateContextMeter(0, 0)
         requestNotificationPermissionIfNeeded()
 
-        // Strict no-auto-start policy: cancel any legacy v0.7 periodic worker; start core ONLY on explicit app open.
+        // Strict no-auto-start policy: cancel any legacy v0.7 periodic worker;
+        // sync user scheduled tasks (guarantees 0 background workers when 0 tasks are active).
         runCatching {
             PezoCheckpointWorker.cancelAll(this)
+            ScheduledTaskScheduler.syncAll(this)
             PezoForegroundService.start(this)
         }
 
         showWelcomeOrRestoreSession()
-        handlePrefillIntent(intent)
+        handleIncomingIntent(intent)
         awaitCoreStartupAndSync()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handlePrefillIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handlePrefillIntent(intent: Intent?) {
-        val prefill = intent?.getStringExtra(EXTRA_PREFILL_PROMPT)?.trim().orEmpty()
+    @Suppress("DEPRECATION")
+    internal fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val prefill = intent.getStringExtra(EXTRA_PREFILL_PROMPT)?.trim().orEmpty()
         if (prefill.isNotEmpty()) {
-            binding.etPrompt.setText(prefill)
-            binding.etPrompt.setSelection(prefill.length)
-            intent?.removeExtra(EXTRA_PREFILL_PROMPT)
+            stageSharedText(prefill)
+            intent.removeExtra(EXTRA_PREFILL_PROMPT)
         }
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                val combined = listOf(subject, text).filter { it.isNotEmpty() }.joinToString("\n")
+                if (combined.isNotEmpty()) {
+                    stageSharedText(combined)
+                }
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    stageUriAttachment(streamUri, detectAttachmentKind(intent.type, streamUri))
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                uris?.take(5)?.forEach { uri ->
+                    stageUriAttachment(uri, detectAttachmentKind(intent.type, uri))
+                }
+            }
+        }
+    }
+
+    private fun detectAttachmentKind(mime: String?, uri: android.net.Uri): String {
+        val resolved = (mime ?: contentResolver.getType(uri)).orEmpty().lowercase()
+        val path = uri.toString().lowercase()
+        return when {
+            resolved.startsWith("image/") || path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".webp") -> "image"
+            resolved == "application/pdf" || path.endsWith(".pdf") || path.endsWith(".docx") -> "document"
+            else -> "file"
+        }
+    }
+
+    internal fun stageSharedText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val existing = binding.etPrompt.text?.toString().orEmpty().trim()
+        val next = if (existing.isEmpty()) clean else "$existing\n\n$clean"
+        binding.etPrompt.setText(next)
+        binding.etPrompt.setSelection(next.length)
+    }
+
+    internal fun stageAttachmentPayload(payload: ChatAttachmentPayload) {
+        stagedAttachments.add(payload)
+        renderStagedAttachments()
     }
 
     override fun onResume() {
@@ -216,10 +301,13 @@ class MainActivity : AppCompatActivity() {
             refreshHealthAndActiveMcps()
         }
         refreshDrawerSessions()
+        refreshSlashCommandsFromCore()
         syncAndApplyUiConfig()
     }
 
     override fun onDestroy() {
+        stepPollJob?.cancel()
+        activeChatJob?.cancel()
         stopRecordingJobs()
         speechTranscriber.cancelTranscriptionSession()
         voiceController.onPlaybackChanged = null
@@ -248,6 +336,8 @@ class MainActivity : AppCompatActivity() {
             restoreSessionMessagesIfNeeded()
             refreshHealthAndActiveMcps()
             refreshDrawerSessions()
+            refreshSlashCommandsFromCore()
+            refreshSessionContextMeter()
             syncAndApplyUiConfig()
             if (app.keyStore.hasAnyLlmKey()) {
                 runModelPulse(force = true)
@@ -257,8 +347,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWelcomeOrRestoreSession() {
         appendAgentMessage(
-            text = "أهلاً بك! أنا بيزو (Pezo v0.8 — المرحلة الثانية).\n• مظهر فاتح افتراضي (`Paper`، `Ivory`، `Sky`) + استوديو مظهر وألوان كامل مع تميمة تفاعلية.\n• عرض Markdown متكامل بـ **Markwon** ودعم العربية RTL وعزل الأكواد والمصطلحات + فتح الروابط داخل متصفح بيزو.\n• تحكم كامل بالرسائل (نسخ، تعديل وإعادة إرسال، إعادة توليد، تشغيل الصوت)، وبطاقات المستندات وتعديلات الكود + زر `📚` لمخرجات الجلسة التراكمية.",
-            modelMeta = "Pezo Core v0.8 • جاهز",
+            text = "أهلاً بك! أنا بيزو (Pezo v0.8.0).\n• مرفقات `+` الكاملة (كاميرا، صور مصغرة لموديلات الرؤية، PDF، وكود/نص) + استقبال **مشاركة إلى بيزو** وتصدير الـ Artifacts إلى `Downloads/Pezo/`.\n• شريط خطوات تنفيذ حي مع زر **إيقاف فوري (Stop)**، وإدارة متعددة للمحادثات مع عداد استخدام السياق وزر **ضغط السياق**.\n• أوامر `/slash` السريعة، المهام المجدولة الآمنة عبر `WorkManager`، النسخ الاحتياطي المحلي (بدون مفاتيح API)، وفاحص التحديثات.",
+            modelMeta = "Pezo Core v0.8.0 • جاهز",
             mode = currentMode,
         )
         lifecycleScope.launch {
@@ -401,6 +491,8 @@ class MainActivity : AppCompatActivity() {
             binding.fabScrollBottom.visibility = View.GONE
         }
         binding.btnCancelEdit.setOnClickListener { cancelEditMode() }
+        binding.btnCompressContext.setOnClickListener { compressCurrentSession() }
+        binding.llLiveStepHeader.setOnClickListener { toggleLiveStepsExpanded() }
         binding.btnOpenBrain.setOnClickListener {
             startActivity(
                 Intent(this, NeuralBrainActivity::class.java)
@@ -432,8 +524,13 @@ class MainActivity : AppCompatActivity() {
         // Multimodal Attach Tray
         binding.btnAttachToggle.setOnClickListener {
             binding.risingModelPopover.visibility = View.GONE
+            binding.slashCommandPopover.visibility = View.GONE
             binding.attachTray.visibility =
                 if (binding.attachTray.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        binding.btnAttachCamera.setOnClickListener {
+            binding.attachTray.visibility = View.GONE
+            launchCameraCapture()
         }
         binding.btnAttachImage.setOnClickListener {
             binding.attachTray.visibility = View.GONE
@@ -457,8 +554,21 @@ class MainActivity : AppCompatActivity() {
             showAttachUrlDialog()
         }
 
-        // Composer Send & Mic + Recording Bar Controls
+        // Quick /slash autocomplete watcher
+        binding.etPrompt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                updateSlashSuggestions(s?.toString().orEmpty())
+            }
+        })
+
+        // Composer Send / Instant Stop & Mic + Recording Bar Controls
         binding.btnSend.setOnClickListener {
+            if (isTurnActive) {
+                stopActiveTurn()
+                return@setOnClickListener
+            }
             if (isVoiceBarActive) {
                 finishVoiceInput(sendImmediately = true)
                 return@setOnClickListener
@@ -521,6 +631,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         // Drawer Bottom Hub Navigation
+        binding.navScheduledTasks.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, ScheduledTasksActivity::class.java))
+        }
         binding.navAppearance.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             startActivity(Intent(this, AppearanceStudioActivity::class.java))
@@ -586,6 +700,7 @@ class MainActivity : AppCompatActivity() {
     private fun hideOverlays() {
         binding.risingModelPopover.visibility = View.GONE
         binding.attachTray.visibility = View.GONE
+        binding.slashCommandPopover.visibility = View.GONE
     }
 
     // =========================================================================
@@ -1017,28 +1132,42 @@ class MainActivity : AppCompatActivity() {
     // Multimodal Attachments (Images / PDF / DOCX / Code / Web URL)
     // =========================================================================
 
+    private fun launchCameraCapture() {
+        runCatching {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(dir, "pezo_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+            pendingCameraUri = uri
+            takePhotoLauncher.launch(uri)
+        }.onFailure { err ->
+            pendingCameraUri = null
+            Toast.makeText(this, "تعذّر فتح الكاميرا: ${err.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun stageUriAttachment(uri: android.net.Uri, kind: String) {
         lifecycleScope.launch {
             val payload = withContext(Dispatchers.IO) {
                 runCatching { AttachmentHelper.fromUri(this@MainActivity, uri, kind) }.getOrNull()
             }
             if (payload != null) {
-                stagedAttachments.add(payload)
-                renderStagedAttachments()
+                stageAttachmentPayload(payload)
             } else {
-                Toast.makeText(this@MainActivity, "Could not read selected file", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "تعذّر قراءة الملف المختار", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun showAttachUrlDialog() {
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
         val et = EditText(this).apply {
             hint = "https://example.com/article"
-            setTextColor(0xFFF8FAFC.toInt())
-            setHintTextColor(0xFF666E85.toInt())
-            setBackgroundResource(R.drawable.bg_key_input)
+            setTextColor(c.textPrimary)
+            setHintTextColor(c.textMuted)
+            background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 10f, dp, 1f)
             isSingleLine = true
+            textDirection = View.TEXT_DIRECTION_LTR
             textSize = 14f
             setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
         }
@@ -1048,13 +1177,13 @@ class MainActivity : AppCompatActivity() {
             addView(et)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Attach Web URL (Obscura Reader)")
+            .setTitle("إرفاق رابط ويب للقراءة")
             .setView(box)
-            .setPositiveButton("Attach") { _, _ ->
+            .setPositiveButton("إرفاق") { _, _ ->
                 val url = et.text.toString().trim()
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     val host = runCatching { java.net.URI(url).host ?: url }.getOrDefault(url)
-                    stagedAttachments.add(
+                    stageAttachmentPayload(
                         ChatAttachmentPayload(
                             kind = "url",
                             name = host,
@@ -1062,12 +1191,11 @@ class MainActivity : AppCompatActivity() {
                             url = url,
                         ),
                     )
-                    renderStagedAttachments()
                 } else {
-                    Toast.makeText(this, "Enter a valid http/https URL", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "أدخل رابط http أو https صالحاً", Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("إلغاء", null)
             .show()
     }
 
@@ -1080,20 +1208,13 @@ class MainActivity : AppCompatActivity() {
         }
         binding.attachmentPreviewScroll.visibility = View.VISIBLE
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
         for ((index, att) in stagedAttachments.withIndex()) {
-            val icon = when (att.kind) {
-                "image" -> "🖼"
-                "document" -> "📄"
-                "url" -> "🌐"
-                else -> "💻"
-            }
-            val chip = TextView(this).apply {
-                text = "$icon ${att.name}  ✕"
-                setTextColor(0xFF2DD4BF.toInt())
-                textSize = 11.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setBackgroundResource(R.drawable.bg_pill_teal)
-                setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 14f, dp, 1f)
+                setPadding((8 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1105,6 +1226,43 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+
+            if (att.kind == "image" && !att.base64Data.isNullOrBlank()) {
+                val thumbBmp = AttachmentHelper.decodeThumbnailBitmap(att.base64Data, 96)
+                if (thumbBmp != null) {
+                    val iv = ImageView(this).apply {
+                        setImageBitmap(thumbBmp)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
+                            marginEnd = (6 * dp).toInt()
+                        }
+                    }
+                    chip.addView(iv)
+                }
+            }
+
+            val icon = when (att.kind) {
+                "image" -> "🖼"
+                "document" -> "📄"
+                "url" -> "🌐"
+                else -> "💻"
+            }
+            val metaHint = when {
+                att.kind == "image" && !att.base64Data.isNullOrBlank() ->
+                    " (${(att.base64Data.length * 3 / 4 / 1024).coerceAtLeast(1)}KB)"
+                !att.textContent.isNullOrBlank() ->
+                    " (${att.textContent.length} حرف)"
+                else -> ""
+            }
+            val labelTv = TextView(this).apply {
+                text = "$icon ${att.name}$metaHint  ✕"
+                setTextColor(c.accent)
+                textSize = 11f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            chip.addView(labelTv)
             container.addView(chip)
         }
     }
@@ -1121,6 +1279,7 @@ class MainActivity : AppCompatActivity() {
         cancelEditMode()
         artifactStore.clear()
         updateArtifactsPill()
+        updateContextMeter(0, 0)
         adapter.replaceAll(
             listOf(
                 ChatMessageItem(
@@ -1128,7 +1287,7 @@ class MainActivity : AppCompatActivity() {
                     sender = "بيزو",
                     text = "محادثة جديدة جاهزة بوضع ${currentMode.arLabel} (${currentMode.label}). اسألني أي حاجة أو وجّهني!",
                     isAgent = true,
-                    modelMeta = "Pezo Core v0.8 • محادثة جديدة",
+                    modelMeta = "Pezo Core v0.8.0 • محادثة جديدة",
                     mode = currentMode,
                 ),
             ),
@@ -1150,13 +1309,14 @@ class MainActivity : AppCompatActivity() {
         archived: List<ChatSessionItem>,
     ) {
         val dp = resources.displayMetrics.density
+        val c = currentThemeColors
 
         binding.llRecentSessions.removeAllViews()
         if (recent.isEmpty()) {
             binding.llRecentSessions.addView(
                 TextView(this).apply {
-                    text = "No conversations yet"
-                    setTextColor(0xFF666E85.toInt())
+                    text = "لا توجد محادثات محفوظة بعد"
+                    setTextColor(c.textMuted)
                     textSize = 12f
                     setPadding((4 * dp).toInt(), (6 * dp).toInt(), 0, (6 * dp).toInt())
                 },
@@ -1167,11 +1327,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.tvArchiveHeader.text = "ARCHIVED CHATS (${archived.size})"
+        binding.tvArchiveHeader.text = "المحادثات المؤرشفة (${archived.size})"
         binding.llArchivedSessions.removeAllViews()
         for (s in archived) {
             binding.llArchivedSessions.addView(buildSessionRow(s, isArchived = true))
         }
+    }
+
+    private fun formatSessionTimestamp(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return trimmed.replace("T", " ").take(16)
     }
 
     private fun buildSessionRow(session: ChatSessionItem, isArchived: Boolean): View {
@@ -1181,7 +1347,7 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
+            setPadding((10 * dp).toInt(), (7 * dp).toInt(), (6 * dp).toInt(), (7 * dp).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 10f * dp
                 setColor(if (isCurrent) c.pillBg else c.surfaceElevated)
@@ -1190,27 +1356,49 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = (6 * dp).toInt() }
+            ).apply { bottomMargin = (5 * dp).toInt() }
             setOnClickListener {
                 openSession(session)
                 binding.drawerLayout.closeDrawer(GravityCompat.START)
             }
         }
 
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val titleTv = TextView(this).apply {
             val prefix = if (session.pinned) "📌 " else ""
             text = "$prefix${session.title}"
             setTextColor(c.textPrimary)
-            textSize = 12.5f
+            textSize = 12f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val stamp = formatSessionTimestamp(session.updatedAt)
+        textCol.addView(titleTv)
+        if (stamp.isNotEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = stamp
+                setTextColor(c.textMuted)
+                textSize = 9.5f
+                maxLines = 1
+            })
+        }
+
+        val renameBtn = TextView(this).apply {
+            text = "✎"
+            setTextColor(c.textSecondary)
+            textSize = 12.5f
+            contentDescription = getString(R.string.action_rename)
+            setPadding((5 * dp).toInt(), (2 * dp).toInt(), (5 * dp).toInt(), (2 * dp).toInt())
+            setOnClickListener { showRenameSessionDialog(session) }
         }
 
         val archiveBtn = TextView(this).apply {
             text = if (isArchived) "↩" else "📦"
-            textSize = 13f
-            setPadding((6 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), (2 * dp).toInt())
+            textSize = 12.5f
+            setPadding((5 * dp).toInt(), (2 * dp).toInt(), (5 * dp).toInt(), (2 * dp).toInt())
             setOnClickListener {
                 lifecycleScope.launch {
                     runCatching { app.api.updateSession(session.id, archived = !isArchived) }
@@ -1223,22 +1411,63 @@ class MainActivity : AppCompatActivity() {
             text = "✕"
             setTextColor(0xFFF87171.toInt())
             textSize = 12f
-            setPadding((6 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
+            setPadding((5 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
             setOnClickListener {
-                lifecycleScope.launch {
-                    runCatching { app.api.deleteSession(session.id) }
-                        .onSuccess {
-                            if (currentSessionId == session.id) startNewChatSession()
-                            refreshDrawerSessions(binding.etSearchChats.text.toString())
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("حذف المحادثة")
+                    .setMessage("هل تريد حذف «${session.title}» نهائياً؟")
+                    .setPositiveButton("حذف") { _, _ ->
+                        lifecycleScope.launch {
+                            runCatching { app.api.deleteSession(session.id) }
+                                .onSuccess {
+                                    if (currentSessionId == session.id) startNewChatSession()
+                                    refreshDrawerSessions(binding.etSearchChats.text.toString())
+                                }
                         }
-                }
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
             }
         }
 
-        row.addView(titleTv)
+        row.addView(textCol)
+        row.addView(renameBtn)
         row.addView(archiveBtn)
         row.addView(deleteBtn)
         return row
+    }
+
+    private fun showRenameSessionDialog(session: ChatSessionItem) {
+        val dp = resources.displayMetrics.density
+        val c = currentThemeColors
+        val et = EditText(this).apply {
+            setText(session.title)
+            setSelection(session.title.length)
+            setTextColor(c.textPrimary)
+            setHintTextColor(c.textMuted)
+            isSingleLine = true
+            background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 10f, dp, 1f)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt(), (4 * dp).toInt())
+            addView(et)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.action_rename))
+            .setView(box)
+            .setPositiveButton("حفظ") { _, _ ->
+                val newTitle = et.text?.toString()?.trim().orEmpty()
+                if (newTitle.isNotEmpty()) {
+                    lifecycleScope.launch {
+                        runCatching { app.api.updateSession(session.id, title = newTitle) }
+                            .onSuccess { refreshDrawerSessions(binding.etSearchChats.text.toString()) }
+                    }
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun openSession(session: ChatSessionItem) {
@@ -1261,10 +1490,14 @@ class MainActivity : AppCompatActivity() {
                             mode = currentMode,
                         )
                     }
+                    artifactStore.clear()
+                    mapped.forEach { artifactStore.collectFromMessage(it) }
+                    updateArtifactsPill()
                     adapter.replaceAll(mapped)
                     if (mapped.isNotEmpty()) {
                         binding.rvChat.scrollToPosition(mapped.lastIndex)
                     }
+                    refreshSessionContextMeter()
                 }
         }
     }
@@ -1363,6 +1596,238 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    internal fun setTurnActiveState(active: Boolean) {
+        isTurnActive = active
+        val c = currentThemeColors
+        val dp = resources.displayMetrics.density
+        if (active) {
+            binding.btnSend.isEnabled = true
+            binding.btnSend.setImageResource(R.drawable.ic_stop)
+            binding.btnSend.background = PezoThemeEngine.createCircleDrawable(0xFFDC2626.toInt())
+            binding.btnSend.imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+            binding.btnSend.contentDescription = getString(R.string.action_stop_turn)
+            binding.liveStepBar.visibility = View.VISIBLE
+            binding.pbLiveStep.visibility = View.VISIBLE
+        } else {
+            binding.btnSend.isEnabled = true
+            binding.btnSend.setImageResource(R.drawable.ic_send)
+            binding.btnSend.background = PezoThemeEngine.createCircleDrawable(c.primary)
+            binding.btnSend.imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+            binding.btnSend.contentDescription = "إرسال"
+            binding.liveStepBar.visibility = View.GONE
+            binding.llLiveStepHistory.visibility = View.GONE
+            liveStepsExpanded = false
+            binding.tvLiveStepToggle.text = "▾"
+            lastProgressSnapshot = null
+        }
+        binding.liveStepBar.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 12f, dp, 1f)
+    }
+
+    private fun toggleLiveStepsExpanded() {
+        liveStepsExpanded = !liveStepsExpanded
+        binding.tvLiveStepToggle.text = if (liveStepsExpanded) "▴" else "▾"
+        binding.llLiveStepHistory.visibility = if (liveStepsExpanded) View.VISIBLE else View.GONE
+        lastProgressSnapshot?.let { renderLiveSteps(it) }
+    }
+
+    internal fun renderLiveSteps(snapshot: ChatProgressSnapshot) {
+        lastProgressSnapshot = snapshot
+        val c = currentThemeColors
+        binding.liveStepBar.visibility = View.VISIBLE
+        binding.tvLiveStepCurrent.text = snapshot.currentStepLabel.ifBlank { "🧠 جاري التفكير وتجهيز الرد…" }
+        binding.tvLiveStepCurrent.setTextColor(c.textPrimary)
+        binding.pbLiveStep.visibility = if (snapshot.active) View.VISIBLE else View.GONE
+
+        val history = binding.llLiveStepHistory
+        history.removeAllViews()
+        if (liveStepsExpanded) {
+            history.visibility = View.VISIBLE
+            for (step in snapshot.steps) {
+                val mark = when (step.status) {
+                    "done" -> "✅"
+                    "cancelled" -> "⏹️"
+                    "error" -> "⚠️"
+                    else -> "⏳"
+                }
+                val detail = if (step.detail.isNotBlank()) " — ${step.detail}" else ""
+                history.addView(TextView(this).apply {
+                    text = "$mark ${step.icon} ${step.labelAr}$detail"
+                    setTextColor(if (step.status == "running") c.accent else c.textSecondary)
+                    textSize = 11f
+                    setPadding(0, (2 * resources.displayMetrics.density).toInt(), 0, (2 * resources.displayMetrics.density).toInt())
+                })
+            }
+        } else {
+            history.visibility = View.GONE
+        }
+    }
+
+    internal fun stopActiveTurn() {
+        val tid = activeTurnId
+        activeTurnId = null
+        stepPollJob?.cancel()
+        stepPollJob = null
+        activeChatJob?.cancel()
+        activeChatJob = null
+        runCatching { app.api.abortActiveChat() }
+        if (!tid.isNullOrBlank()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { app.api.cancelChatTurn(tid, currentSessionId) }
+            }
+        }
+        setTurnActiveState(false)
+        applyModeUi(currentMode)
+        Toast.makeText(this, "⏹️ تم إيقاف الطلب فوراً", Toast.LENGTH_SHORT).show()
+    }
+
+    internal fun updateContextMeter(percent: Int, estimatedTokens: Int) {
+        val safePct = percent.coerceIn(0, 100)
+        val c = currentThemeColors
+        binding.tvContextMeter.text = "السياق: $safePct% (~$estimatedTokens توكن)"
+        binding.pbContextMeter.progress = safePct
+        val barColor = when {
+            safePct >= 85 -> 0xFFDC2626.toInt()
+            safePct >= 65 -> 0xFFD97706.toInt()
+            else -> if (c.isLight) 0xFF059669.toInt() else 0xFF34D399.toInt()
+        }
+        binding.pbContextMeter.progressTintList = ColorStateList.valueOf(barColor)
+    }
+
+    private fun estimateLocalContextUsage() {
+        val totalChars = adapter.snapshot().sumOf { it.text.length }
+        val estTokens = (totalChars / 4).coerceAtLeast(0)
+        val pct = ((estTokens * 100) / MAX_LOCAL_CONTEXT_TOKENS).coerceIn(0, 100)
+        updateContextMeter(pct, estTokens)
+    }
+
+    private fun refreshSessionContextMeter() {
+        if (currentSessionId.isBlank()) {
+            estimateLocalContextUsage()
+            return
+        }
+        lifecycleScope.launch {
+            runCatching { app.api.getSessionContext(currentSessionId) }
+                .onSuccess { stats -> updateContextMeter(stats.usagePercent, stats.estimatedTokens) }
+                .onFailure { estimateLocalContextUsage() }
+        }
+    }
+
+    private fun compressCurrentSession() {
+        if (currentSessionId.isBlank()) return
+        binding.btnCompressContext.isEnabled = false
+        lifecycleScope.launch {
+            runCatching { app.api.compressSession(currentSessionId) }
+                .onSuccess { res ->
+                    val pct = ((res.tokensAfter * 100) / MAX_LOCAL_CONTEXT_TOKENS).coerceIn(0, 100)
+                    updateContextMeter(pct, res.tokensAfter)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "🗜️ تم ضغط وتلخيص السياق (${res.compressedMessages} رسالة → ~${res.tokensAfter} توكن)",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    restoreSessionMessagesIfNeeded()
+                }
+                .onFailure { err ->
+                    estimateLocalContextUsage()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "تعذّر ضغط السياق: ${err.message}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            binding.btnCompressContext.isEnabled = true
+        }
+    }
+
+    private fun defaultSlashCommands(): List<SlashCommandItem> = listOf(
+        SlashCommandItem("/تلخيص", "تلخيص", "لخّص النص أو آخر محادثة بنقاط واضحة"),
+        SlashCommandItem("/بحث", "بحث ويب", "ابحث في الإنترنت عن موضوع محدد"),
+        SlashCommandItem("/فحص", "فحص وتحليل", "افحص كوداً أو ملفاً أو مستودعاً بدقة"),
+        SlashCommandItem("/فلتر", "فلتر تفكيرك", "نقّي الذاكرة قصيرة المدى وانقل المهم للبعيدة"),
+        SlashCommandItem("/مهمة", "تشغيل مهمة", "نفّذ هدفاً خطوة بخطوة في وضع المهام"),
+        SlashCommandItem("/ضغط", "ضغط السياق", "لخّص الرسائل القديمة لتوفير التوكنات"),
+    )
+
+    private fun refreshSlashCommandsFromCore() {
+        lifecycleScope.launch {
+            runCatching { app.api.listSlashCommands() }
+                .onSuccess { remote ->
+                    if (remote.isNotEmpty()) {
+                        val merged = LinkedHashMap<String, SlashCommandItem>()
+                        defaultSlashCommands().forEach { merged[it.command] = it }
+                        remote.forEach { merged[it.command] = it }
+                        slashCommands = merged.values.toList()
+                    }
+                }
+        }
+    }
+
+    internal fun updateSlashSuggestions(input: String) {
+        val trimmed = input.trimStart()
+        if (!trimmed.startsWith("/") || trimmed.contains(' ') || trimmed.contains('\n')) {
+            binding.slashCommandPopover.visibility = View.GONE
+            return
+        }
+        val query = trimmed.lowercase()
+        val matches = slashCommands.filter {
+            it.command.lowercase().contains(query) ||
+                it.label.lowercase().contains(query) ||
+                it.description.lowercase().contains(query)
+        }
+        if (matches.isEmpty()) {
+            binding.slashCommandPopover.visibility = View.GONE
+            return
+        }
+        val container = binding.llSlashCommands
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val c = currentThemeColors
+        for (cmd in matches.take(8)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = PezoThemeEngine.createRoundedBox(c.surface, c.stroke, 10f, dp, 0.8f)
+                setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = (5 * dp).toInt() }
+                setOnClickListener {
+                    binding.slashCommandPopover.visibility = View.GONE
+                    when (cmd.command) {
+                        "/ضغط" -> {
+                            binding.etPrompt.text.clear()
+                            compressCurrentSession()
+                        }
+                        "/فلتر" -> {
+                            binding.etPrompt.text.clear()
+                            sendPrompt("فلتر تفكيرك")
+                        }
+                        else -> {
+                            val prefill = "${cmd.command} "
+                            binding.etPrompt.setText(prefill)
+                            binding.etPrompt.setSelection(prefill.length)
+                        }
+                    }
+                }
+            }
+            row.addView(TextView(this).apply {
+                text = "${cmd.command}  •  ${cmd.label}"
+                setTextColor(c.accent)
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            })
+            row.addView(TextView(this).apply {
+                text = cmd.description
+                setTextColor(c.textSecondary)
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            container.addView(row)
+        }
+        binding.slashCommandPopover.visibility = View.VISIBLE
+    }
+
     private fun sendPrompt(prompt: String, appendUserBubble: Boolean = true) {
         val attachmentsToSend = ArrayList(stagedAttachments)
         val attachmentNames = attachmentsToSend.map { it.name }
@@ -1372,7 +1837,18 @@ class MainActivity : AppCompatActivity() {
         if (appendUserBubble) {
             appendUserMessage(prompt, attachmentNames)
         }
-        binding.btnSend.isEnabled = false
+
+        val turnId = UUID.randomUUID().toString()
+        activeTurnId = turnId
+        setTurnActiveState(true)
+        renderLiveSteps(
+            ChatProgressSnapshot(
+                turnId = turnId,
+                sessionId = currentSessionId,
+                active = true,
+                currentStepLabel = "🧠 جاري التفكير وتجهيز الرد…",
+            ),
+        )
 
         // Animate Pezo into Thinking expression while awaiting reply!
         binding.ivTopPezoAvatar.setImageResource(PezoMode.PLAN.avatarRes)
@@ -1383,114 +1859,157 @@ class MainActivity : AppCompatActivity() {
         val model = app.keyStore.getSelectedModel()
         val thinking = app.keyStore.getThinkingEffort()
         var hadError = false
+        var wasCancelled = false
 
-        lifecycleScope.launch {
-            if (prompt.startsWith("/task ", ignoreCase = true)) {
-                val goal = prompt.removePrefix("/task ").trim()
-                runCatching { app.api.runTask(goal) }
-                    .onSuccess { res ->
-                        val reply = buildString {
-                            append("🔄 دورة الوكيل المستمرة (${res.stagesCount}/10 مراحل مكتملة):\n")
-                            append(res.summary)
-                            if (!res.deliverablePath.isNullOrBlank()) {
-                                append("\n\n📄 تم حفظ نتيجة المهمة.")
-                            }
-                            if (!res.learnedLesson.isNullOrBlank()) {
-                                append("\n🧠 تم التعلم: ").append(res.learnedLesson)
-                            }
-                            if (!res.nextTaskProposal.isNullOrBlank()) {
-                                append("\n\n➡️ المهمة التالية المقترحة:\n").append(res.nextTaskProposal)
-                            }
-                        }
-                        appendAgentMessage(
-                            text = reply,
-                            modelMeta = "10-Step Loop • ${res.status}",
-                            pendingApprovalId = res.pendingApprovalId,
-                            toolsUsed = listOf("10-Step Loop", "Deliverable Saved", "Self-Learned"),
-                            mode = currentMode,
-                        )
-                        refreshHealthAndActiveMcps()
-                    }
-                    .onFailure { err ->
-                        hadError = true
-                        appendReadableError(err)
-                    }
-            } else {
-                runCatching {
-                    app.api.chat(
-                        message = prompt,
-                        provider = provider,
-                        model = model,
-                        thinking = thinking,
-                        sessionId = currentSessionId,
-                        mode = currentMode.id,
-                        attachments = attachmentsToSend,
-                    )
+        stepPollJob?.cancel()
+        stepPollJob = lifecycleScope.launch {
+            while (isActive && activeTurnId == turnId) {
+                delay(350L)
+                val snap = runCatching { app.api.getChatProgress(turnId, currentSessionId) }.getOrNull()
+                if (snap != null && activeTurnId == turnId) {
+                    renderLiveSteps(snap)
                 }
-                    .onSuccess { res ->
-                        if (res.sessionId.isNotBlank()) {
-                            currentSessionId = res.sessionId
-                            app.keyStore.setActiveSessionId(res.sessionId)
-                        }
-                        val meta = buildString {
-                            append(res.provider.uppercase())
-                            append(" • ")
-                            append(ModelPickerBinder.displayModelName(res.model))
-                            if (res.fallbackUsed) append(" (auto-healed)")
-                            if (res.activeMcpTools > 0) append(" • ${res.activeMcpTools} MCP")
-                        }
-                        appendAgentMessage(
-                            text = res.reply,
-                            thinking = res.thinking,
-                            modelMeta = meta,
-                            toolsUsed = res.toolsUsed,
-                            mode = currentMode,
-                            generatedImageB64 = res.generatedImageB64,
-                            consolidation = res.consolidation,
-                            executablePlan = res.executablePlan,
-                            codeDiffs = res.codeDiffs,
-                            webSources = res.webSources,
-                        )
-                        if (!res.learnedRule.isNullOrBlank()) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "✦ تعلّم تلقائياً: ${res.learnedRule}",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        if (res.uiConfigUpdated) {
-                            syncAndApplyUiConfig()
-                        }
-                        if (res.pendingUiActions.isNotEmpty()) {
-                            handlePendingUiActions(res.pendingUiActions)
-                        }
-                        if (!res.suggestedMode.isNullOrBlank() &&
-                            res.suggestedMode != currentMode.id &&
-                            res.executablePlan.isNullOrBlank()
-                        ) {
-                            val suggested = PezoMode.fromId(res.suggestedMode)
-                            Toast.makeText(
-                                this@MainActivity,
-                                "💡 اقتراح وضع: ${suggested.arLabel} (${suggested.label})",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                        refreshHealthAndActiveMcps()
-                        refreshDrawerSessions()
-                    }
-                    .onFailure { err ->
-                        hadError = true
-                        appendReadableError(err)
-                    }
             }
-            if (!hadError) {
-                applyModeUi(currentMode)
-            } else {
-                binding.tvActiveModeBadge.text = "${currentMode.arLabel} • خطأ"
-                binding.pezoMascotView.setState(PezoMascotView.MascotState.ERROR)
-            }
-            binding.btnSend.isEnabled = true
         }
+
+        activeChatJob?.cancel()
+        activeChatJob = lifecycleScope.launch {
+            try {
+                if (prompt.startsWith("/task ", ignoreCase = true) || prompt.startsWith("/مهمة ", ignoreCase = true)) {
+                    val goal = prompt.substringAfter(' ').trim()
+                    runCatching { app.api.runTask(goal) }
+                        .onSuccess { res ->
+                            val reply = buildString {
+                                append("🔄 دورة الوكيل المستمرة (${res.stagesCount}/10 مراحل مكتملة):\n")
+                                append(res.summary)
+                                if (!res.deliverablePath.isNullOrBlank()) {
+                                    append("\n\n📄 تم حفظ نتيجة المهمة.")
+                                }
+                                if (!res.learnedLesson.isNullOrBlank()) {
+                                    append("\n🧠 تم التعلم: ").append(res.learnedLesson)
+                                }
+                                if (!res.nextTaskProposal.isNullOrBlank()) {
+                                    append("\n\n➡️ المهمة التالية المقترحة:\n").append(res.nextTaskProposal)
+                                }
+                            }
+                            appendAgentMessage(
+                                text = reply,
+                                modelMeta = "10-Step Loop • ${res.status}",
+                                pendingApprovalId = res.pendingApprovalId,
+                                toolsUsed = listOf("10-Step Loop", "Deliverable Saved", "Self-Learned"),
+                                mode = currentMode,
+                            )
+                            estimateLocalContextUsage()
+                            refreshHealthAndActiveMcps()
+                        }
+                        .onFailure { err ->
+                            if (err is CancellationException || isCancellationError(err)) {
+                                wasCancelled = true
+                            } else {
+                                hadError = true
+                                appendReadableError(err)
+                            }
+                        }
+                } else {
+                    runCatching {
+                        app.api.chat(
+                            message = prompt,
+                            provider = provider,
+                            model = model,
+                            thinking = thinking,
+                            sessionId = currentSessionId,
+                            mode = currentMode.id,
+                            attachments = attachmentsToSend,
+                            turnId = turnId,
+                        )
+                    }
+                        .onSuccess { res ->
+                            if (res.sessionId.isNotBlank()) {
+                                currentSessionId = res.sessionId
+                                app.keyStore.setActiveSessionId(res.sessionId)
+                            }
+                            val meta = buildString {
+                                append(res.provider.uppercase())
+                                append(" • ")
+                                append(ModelPickerBinder.displayModelName(res.model))
+                                if (res.fallbackUsed) append(" (auto-healed)")
+                                if (res.activeMcpTools > 0) append(" • ${res.activeMcpTools} MCP")
+                            }
+                            appendAgentMessage(
+                                text = res.reply,
+                                thinking = res.thinking,
+                                modelMeta = meta,
+                                toolsUsed = res.toolsUsed,
+                                mode = currentMode,
+                                generatedImageB64 = res.generatedImageB64,
+                                consolidation = res.consolidation,
+                                executablePlan = res.executablePlan,
+                                codeDiffs = res.codeDiffs,
+                                webSources = res.webSources,
+                            )
+                            if (res.estimatedTokens > 0 || res.contextUsagePercent > 0) {
+                                updateContextMeter(res.contextUsagePercent, res.estimatedTokens)
+                            } else {
+                                estimateLocalContextUsage()
+                            }
+                            if (!res.learnedRule.isNullOrBlank()) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "✦ تعلّم تلقائياً: ${res.learnedRule}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                            if (res.uiConfigUpdated) {
+                                syncAndApplyUiConfig()
+                            }
+                            if (res.pendingUiActions.isNotEmpty()) {
+                                handlePendingUiActions(res.pendingUiActions)
+                            }
+                            if (!res.suggestedMode.isNullOrBlank() &&
+                                res.suggestedMode != currentMode.id &&
+                                res.executablePlan.isNullOrBlank()
+                            ) {
+                                val suggested = PezoMode.fromId(res.suggestedMode)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "💡 اقتراح وضع: ${suggested.arLabel} (${suggested.label})",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            refreshHealthAndActiveMcps()
+                            refreshDrawerSessions()
+                        }
+                        .onFailure { err ->
+                            if (err is CancellationException || isCancellationError(err)) {
+                                wasCancelled = true
+                            } else {
+                                hadError = true
+                                appendReadableError(err)
+                            }
+                        }
+                }
+            } catch (_: CancellationException) {
+                wasCancelled = true
+            } finally {
+                if (activeTurnId == turnId) {
+                    activeTurnId = null
+                    stepPollJob?.cancel()
+                    stepPollJob = null
+                    setTurnActiveState(false)
+                    if (!hadError || wasCancelled) {
+                        applyModeUi(currentMode)
+                    } else {
+                        binding.tvActiveModeBadge.text = "${currentMode.arLabel} • خطأ"
+                        binding.pezoMascotView.setState(PezoMascotView.MascotState.ERROR)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isCancellationError(err: Throwable): Boolean {
+        val msg = err.message.orEmpty().lowercase()
+        return msg.contains("cancelled") || msg.contains("stopped by user") || msg.contains("socket closed")
     }
 
     private fun appendReadableError(err: Throwable) {
@@ -1866,7 +2385,7 @@ class MainActivity : AppCompatActivity() {
                     TtsPhase.IDLE -> {
                         binding.audioPlayerBar.visibility = View.GONE
                         adapter.setTtsState(null, loading = false)
-                        if (binding.btnSend.isEnabled) {
+                        if (!isTurnActive) {
                             binding.pezoMascotView.setState(PezoMascotView.MascotState.IDLE)
                         }
                     }
@@ -2093,14 +2612,28 @@ class MainActivity : AppCompatActivity() {
         binding.btnQuickAppearance.setTextColor(c.primary)
 
         binding.risingModelPopover.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 16f, dp, 1.2f)
+        binding.slashCommandPopover.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 16f, dp, 1.2f)
+        binding.tvSlashHeader.setTextColor(c.accent)
         binding.attachTray.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 16f, dp, 1.2f)
+        binding.liveStepBar.background = PezoThemeEngine.createRoundedBox(c.surfaceElevated, c.stroke, 12f, dp, 1f)
+        binding.tvLiveStepCurrent.setTextColor(c.textPrimary)
+        binding.tvLiveStepToggle.setTextColor(c.textSecondary)
+        binding.tvContextMeter.setTextColor(c.textSecondary)
+        binding.btnCompressContext.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 10f, dp, 0.8f)
+        binding.btnCompressContext.setTextColor(c.accent)
         binding.llEditingBanner.background = PezoThemeEngine.createRoundedBox(c.pillBg, c.accent, 10f, dp, 1f)
 
         binding.btnAttachToggle.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
         binding.btnAttachToggle.imageTintList = ColorStateList.valueOf(c.textPrimary)
         binding.btnMic.background = PezoThemeEngine.createCircleDrawable(c.iconCircleBg)
         binding.btnMic.imageTintList = ColorStateList.valueOf(c.textPrimary)
-        binding.btnSend.background = PezoThemeEngine.createCircleDrawable(c.primary)
+        if (isTurnActive) {
+            binding.btnSend.background = PezoThemeEngine.createCircleDrawable(0xFFDC2626.toInt())
+            binding.btnSend.setImageResource(R.drawable.ic_stop)
+        } else {
+            binding.btnSend.background = PezoThemeEngine.createCircleDrawable(c.primary)
+            binding.btnSend.setImageResource(R.drawable.ic_send)
+        }
         binding.fabScrollBottom.background = PezoThemeEngine.createCircleDrawable(c.primary, c.stroke, (1 * dp).toInt())
 
         binding.etPrompt.setTextColor(c.textPrimary)
@@ -2117,6 +2650,7 @@ class MainActivity : AppCompatActivity() {
         binding.etSearchChats.setHintTextColor(c.textMuted)
         binding.tvArchiveHeader.setTextColor(c.textSecondary)
         binding.tvNavCliManager.setTextColor(amberColor)
+        tintDrawerRowText(binding.navScheduledTasks, c.accent)
         tintDrawerRowText(binding.navAppearance, c.primary)
         listOf(
             binding.navBrain,
@@ -2147,6 +2681,8 @@ class MainActivity : AppCompatActivity() {
     private fun handlePendingUiActions(actions: List<UiNavigationActionItem>) {
         for (act in actions) {
             when (act.target.lowercase()) {
+                "scheduled_tasks", "schedule" ->
+                    startActivity(Intent(this, ScheduledTasksActivity::class.java))
                 "appearance", "theme", "studio" ->
                     startActivity(Intent(this, AppearanceStudioActivity::class.java))
                 "api_keys", "keys", "providers" ->

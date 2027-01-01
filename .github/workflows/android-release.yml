@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag (e.g. v0.7.0)"
+        description: "GitHub Release tag (e.g. v0.8.0)"
         required: false
-        default: "v0.7.0"
+        default: "v0.8.0"
   push:
     tags:
       - "v*"
@@ -71,36 +71,71 @@ jobs:
           gradle-version: "8.8"
 
       - name: Run Android Kotlin unit tests & assemble standalone APK
+        id: build_apk
         working-directory: android
+        env:
+          PEZO_KEYSTORE_BASE64: ${{ secrets.PEZO_KEYSTORE_BASE64 }}
+          PEZO_KEYSTORE_PASSWORD: ${{ secrets.PEZO_KEYSTORE_PASSWORD }}
+          PEZO_KEY_ALIAS: ${{ secrets.PEZO_KEY_ALIAS }}
+          PEZO_KEY_PASSWORD: ${{ secrets.PEZO_KEY_PASSWORD }}
+        shell: bash
         run: |
-          gradle --no-daemon testDebugUnitTest assembleDebug
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          set -euo pipefail
+          if [ -n "${PEZO_KEYSTORE_BASE64:-}" ] && [ -n "${PEZO_KEYSTORE_PASSWORD:-}" ] && [ -n "${PEZO_KEY_ALIAS:-}" ] && [ -n "${PEZO_KEY_PASSWORD:-}" ]; then
+            echo "Static release keystore secrets detected — building signed release APK."
+            KS_FILE="$(pwd)/app/pezo-release.keystore"
+            trap 'rm -f "$KS_FILE"' EXIT
+            printf '%s' "$PEZO_KEYSTORE_BASE64" | base64 -d > "$KS_FILE"
+            PEZO_KEYSTORE_PATH="$KS_FILE" gradle --no-daemon testDebugUnitTest assembleRelease
+            ls -lh app/build/outputs/apk/release/app-release.apk
+            echo "apk_path=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=release-keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "Static release keystore secrets not configured — falling back cleanly to debug signing."
+            gradle --no-daemon testDebugUnitTest assembleDebug
+            ls -lh app/build/outputs/apk/debug/app-debug.apk
+            echo "apk_path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=debug-fallback" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          APK_SOURCE: ${{ steps.build_apk.outputs.apk_path }}
+          SIGNING_MODE: ${{ steps.build_apk.outputs.signing_mode }}
         run: |
           set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then
-            TAG="${GITHUB_REF_NAME:-v0.3.0}"
+            TAG="${GITHUB_REF_NAME:-v0.8.0}"
           fi
           APK_NAME="pezo-${TAG}-arm64-standalone.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          cp "$APK_SOURCE" "$APK_NAME"
 
-          NOTES=$(cat <<'EOF'
-          ## Pezo Standalone Android APK (ARM64)
+          NOTES=$(cat <<EOF
+          ## Pezo ${TAG} — Standalone Android APK (ARM64)
 
-          Includes the embedded Rust `pezo-core` (`libpezo_core.so` for `aarch64-linux-android`) running locally on `127.0.0.1:7420`:
-          - **Chat UI** with per-MCP toggle switches & searchable **1000+ MCP Settings Catalog**
-          - **Bilingual Voice (Arabic + English):** Mic STT button + Read-Aloud TTS button
-          - **Background Survival:** Foreground Service + 15-min WorkManager checkpoint sync (`pezo_brain.db` + `state.json`)
-          - **Zero Hardcoded Secrets:** Open the **Keys** screen after installing to save your API keys securely in Android Keystore (`AES256-GCM`).
+          **توقيع التطبيق / Signing:** \`${SIGNING_MODE}\`
+
+          Includes the embedded Rust \`pezo-core\` (\`libpezo_core.so\` for \`aarch64-linux-android\`, 16 KB page-aligned) running locally on \`127.0.0.1:7420\`:
+
+          ### Phase 3 (Final v0.8.0 Release)
+          - **المرفقات الكاملة و"مشاركة إلى بيزو":** كاميرا + صور مصغرة لموديلات VL + استخراج نصوص PDF + كود/نص + \`ACTION_SEND\` + تصدير الـ Artifacts إلى \`Downloads/Pezo/\` أو المشاركة بنقرة واحدة.
+          - **شريط الخطوات الحي وزر الإيقاف الفوري (Stop):** متابعة خطوات البحث والأدوات لحظياً مع إلغاء فوري لتيار الرد والأدوات دون تعليق الواجهة.
+          - **إدارة وتعدد المحادثات + عداد السياق:** إعادة تسمية/حذف/بحث شامل + عداد توكنات \`%\` وزر **ضغط السياق**.
+          - **أوامر \`/slash\` السريعة:** قائمة منبثقة فورية للأوامر الجاهزة (\`/تلخيص\`, \`/بحث\`, \`/فحص\`, \`/فلتر\`, \`/مهمة\`, \`/ضغط\`) ومهارات المستخدم.
+          - **المهام المجدولة (\`WorkManager\`):** إنشاء وتشغيل وإيقاف وحذف مع التزام صارم: عند **0 مهام نشطة** لا يعمل أي عامل في الخلفية ولا يفتح بيزو تلقائياً.
+          - **النسخ الاحتياطي المحلي + فاحص التحديثات:** تصدير/استعادة \`.zip\` عبر SAF بدون تصدير مفاتيح API + التحقق من أحدث إصدار عبر GitHub Releases.
+
+          ### Included from Phases 1 & 2
+          - Real multi-fallback \`web_search\`, shared Arabic \`BrowserActivity\`, loud \`USAGE_MEDIA\` 6-voice Edge TTS, honest MCP auth, Custom OpenAI-compatible providers, CLI Manager (\`OpenCode / agy\`).
+          - Light themes (\`Paper\`, \`Ivory\`, \`Sky\`) + Dark themes, Appearance Studio, interactive Pezo Mascot, Markwon Arabic RTL/BiDi, selectable/editable/regeneratable bubbles, persistent Artifact Pill (\`📚 N\`), \`START_NOT_STICKY\` + WakeLock toggle & clean Exit.
           EOF
           )
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --clobber
+            gh release edit "$TAG" --title "Pezo $TAG — Standalone Android APK (ARM64)" --notes "$NOTES"
           else
             gh release create "$TAG" "$APK_NAME" \
               --title "Pezo $TAG — Standalone Android APK (ARM64)" \

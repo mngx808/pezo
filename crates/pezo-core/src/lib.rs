@@ -1,6 +1,8 @@
 pub mod agent;
 pub mod api;
 pub mod app_control;
+pub mod attachments;
+pub mod backup;
 pub mod brain;
 pub mod browser_bridge;
 pub mod cli_bridge;
@@ -16,6 +18,7 @@ pub mod ssh;
 pub mod state;
 pub mod telegram;
 pub mod tools;
+pub mod turn_tracker;
 pub mod voice;
 pub mod web;
 

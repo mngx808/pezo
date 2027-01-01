@@ -161,6 +161,52 @@
                     android:src="@drawable/ic_key"
                     app:tint="@color/pezo_gold" />
             </LinearLayout>
+
+            <!-- Compact Context Usage Meter & 1-Tap Compress Bar -->
+            <LinearLayout
+                android:id="@+id/llContextMeterBar"
+                android:layout_width="match_parent"
+                android:layout_height="22dp"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvContextMeter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:text="السياق: 0% (~0 توكن)"
+                    android:textColor="@color/pezo_text_secondary"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbContextMeter"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp"
+                    android:layout_height="5dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressTint="@color/pezo_success" />
+
+                <TextView
+                    android:id="@+id/btnCompressContext"
+                    android:layout_width="wrap_content"
+                    android:layout_height="20dp"
+                    android:background="@drawable/bg_pill_teal"
+                    android:clickable="true"
+                    android:contentDescription="@string/context_compress_btn"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="@string/context_compress_btn"
+                    android:textColor="@color/pezo_accent"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Active / Pinned MCP Quick Strip (Hidden unless user has enabled/pinned MCPs) -->
@@ -304,7 +350,44 @@
                 </ScrollView>
             </LinearLayout>
 
-            <!-- QUICK ATTACH TRAY (Images / PDF / Code / Web URL) -->
+            <!-- /slash Quick Commands & Skills Autocomplete Popover -->
+            <LinearLayout
+                android:id="@+id/slashCommandPopover"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:layout_marginHorizontal="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_rising_popover"
+                android:elevation="11dp"
+                android:orientation="vertical"
+                android:padding="10dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvSlashHeader"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/slash_commands_title"
+                    android:textColor="@color/pezo_accent"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <ScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:maxHeight="210dp">
+
+                    <LinearLayout
+                        android:id="@+id/llSlashCommands"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </ScrollView>
+            </LinearLayout>
+
+            <!-- QUICK ATTACH TRAY (Camera / Images / PDF / Code / Web URL) -->
             <LinearLayout
                 android:id="@+id/attachTray"
                 android:layout_width="match_parent"
@@ -315,79 +398,110 @@
                 android:background="@drawable/bg_card"
                 android:elevation="10dp"
                 android:orientation="horizontal"
-                android:padding="10dp"
+                android:padding="8dp"
                 android:visibility="gone">
 
                 <LinearLayout
-                    android:id="@+id/btnAttachImage"
+                    android:id="@+id/btnAttachCamera"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_key_input"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingVertical="10dp">
+                    android:paddingVertical="9dp">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/ic_image"
+                        app:tint="@color/pezo_gold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:maxLines="1"
+                        android:text="@string/attach_camera"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnAttachImage"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_key_input"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingVertical="9dp">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:src="@drawable/ic_image" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Image"
+                        android:maxLines="1"
+                        android:text="@string/attach_image"
                         android:textColor="@color/pezo_text_primary"
-                        android:textSize="11sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/btnAttachPdf"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_key_input"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingVertical="10dp">
+                    android:paddingVertical="9dp">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:src="@drawable/ic_pdf" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="PDF / Doc"
+                        android:maxLines="1"
+                        android:text="@string/attach_pdf"
                         android:textColor="@color/pezo_text_primary"
-                        android:textSize="11sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/btnAttachFile"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_key_input"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingVertical="10dp">
+                    android:paddingVertical="9dp">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:src="@drawable/ic_cat_code"
                         app:tint="@color/pezo_primary" />
 
@@ -395,9 +509,10 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Code / Txt"
+                        android:maxLines="1"
+                        android:text="@string/attach_code"
                         android:textColor="@color/pezo_text_primary"
-                        android:textSize="11sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -410,11 +525,11 @@
                     android:focusable="true"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingVertical="10dp">
+                    android:paddingVertical="9dp">
 
                     <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:src="@drawable/ic_cat_web"
                         app:tint="@color/pezo_accent" />
 
@@ -422,9 +537,10 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Web URL"
+                        android:maxLines="1"
+                        android:text="@string/attach_url"
                         android:textColor="@color/pezo_text_primary"
-                        android:textSize="11sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -459,6 +575,66 @@
             android:paddingHorizontal="12dp"
             android:paddingTop="4dp"
             android:paddingBottom="10dp">
+
+            <!-- Live Agent Execution Step Bar (expandable) -->
+            <LinearLayout
+                android:id="@+id/liveStepBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_key_input"
+                android:orientation="vertical"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="7dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/llLiveStepHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ProgressBar
+                        android:id="@+id/pbLiveStep"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="8dp"
+                        android:indeterminateTint="@color/pezo_accent" />
+
+                    <TextView
+                        android:id="@+id/tvLiveStepCurrent"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="🧠 جاري التفكير وتجهيز الرد…"
+                        android:textColor="@color/pezo_text_primary"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvLiveStepToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="6dp"
+                        android:text="▾"
+                        android:textColor="@color/pezo_text_secondary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/llLiveStepHistory"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:orientation="vertical"
+                    android:visibility="gone" />
+            </LinearLayout>
 
             <!-- Editing Message Banner (shown during Edit & Resend) -->
             <LinearLayout
@@ -1042,7 +1218,7 @@
                     android:id="@+id/tvDrawerTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="بيزو v0.8"
+                    android:text="بيزو v0.8.0"
                     android:textColor="@color/pezo_text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />
@@ -1061,7 +1237,7 @@
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -1075,9 +1251,9 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnNewChat"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="12dp"
-            android:text="+ New Chat"
+            android:layout_height="42dp"
+            android:layout_marginTop="10dp"
+            android:text="@string/drawer_new_chat"
             android:textStyle="bold"
             app:backgroundTint="@color/pezo_primary"
             app:cornerRadius="12dp" />
@@ -1086,22 +1262,22 @@
         <EditText
             android:id="@+id/etSearchChats"
             android:layout_width="match_parent"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_key_input"
-            android:hint="Search chats…"
+            android:hint="@string/drawer_search_chats"
             android:inputType="text"
             android:paddingHorizontal="12dp"
             android:singleLine="true"
             android:textColor="@color/pezo_text_primary"
             android:textColorHint="@color/pezo_text_muted"
-            android:textSize="13sp" />
+            android:textSize="12.5sp" />
 
         <!-- Scrollable Recent & Archived Conversations -->
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:layout_weight="1">
 
             <LinearLayout
@@ -1112,8 +1288,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:letterSpacing="0.06"
-                    android:text="RECENT CHATS"
+                    android:text="@string/drawer_chats_title"
                     android:textColor="@color/pezo_text_muted"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
@@ -1129,8 +1304,8 @@
                 <LinearLayout
                     android:id="@+id/btnToggleArchive"
                     android:layout_width="match_parent"
-                    android:layout_height="36dp"
-                    android:layout_marginTop="12dp"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="10dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center_vertical"
@@ -1147,8 +1322,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:letterSpacing="0.05"
-                        android:text="ARCHIVED CHATS (0)"
+                        android:text="المحادثات المؤرشفة (0)"
                         android:textColor="@color/pezo_text_secondary"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -1171,14 +1345,14 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginVertical="8dp"
+            android:layout_marginVertical="6dp"
             android:background="@color/pezo_border" />
 
-        <!-- Bottom Hub Navigation (compact 32dp rows so every entry stays above nav bar inset) -->
+        <!-- Bottom Hub Navigation (compact 29dp rows so every entry stays above nav bar inset) -->
         <LinearLayout
-            android:id="@+id/navAppearance"
+            android:id="@+id/navScheduledTasks"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1186,8 +1360,35 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginEnd="10dp"
+                android:src="@drawable/ic_sync"
+                app:tint="@color/pezo_accent" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/scheduled_tasks_title"
+                android:textColor="@color/pezo_accent"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navAppearance"
+            android:layout_width="match_parent"
+            android:layout_height="29dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_sparkle"
                 app:tint="@color/pezo_primary" />
@@ -1198,14 +1399,14 @@
                 android:layout_weight="1"
                 android:text="@string/appearance_title"
                 android:textColor="@color/pezo_primary"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navBrain"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1213,8 +1414,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_brain"
                 app:tint="@color/pezo_primary" />
@@ -1225,13 +1426,13 @@
                 android:layout_weight="1"
                 android:text="العقل العصبي والتعلم الذاتي"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navSkills"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1239,8 +1440,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_sparkle"
                 app:tint="@color/pezo_gold" />
@@ -1251,13 +1452,13 @@
                 android:layout_weight="1"
                 android:text="المهارات والإعدادات"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navSelfDev"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1265,8 +1466,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_cat_code"
                 app:tint="@color/pezo_accent" />
@@ -1277,13 +1478,13 @@
                 android:layout_weight="1"
                 android:text="التطوير الذاتي والكود"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navCliManager"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1291,8 +1492,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_cat_code"
                 app:tint="@color/pezo_gold" />
@@ -1304,14 +1505,14 @@
                 android:layout_weight="1"
                 android:text="@string/cli_manager_entry"
                 android:textColor="@color/pezo_gold"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navTerminal"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1319,8 +1520,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_cat_code"
                 app:tint="@color/pezo_text_secondary" />
@@ -1331,13 +1532,13 @@
                 android:layout_weight="1"
                 android:text="الطرفية و SSH"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navBrowser"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1345,8 +1546,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_cat_web"
                 app:tint="@color/pezo_primary" />
@@ -1357,13 +1558,13 @@
                 android:layout_weight="1"
                 android:text="متصفح بيزو المشترك"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navMcpStore"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1371,8 +1572,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_tune"
                 app:tint="@color/pezo_accent" />
@@ -1383,13 +1584,13 @@
                 android:layout_weight="1"
                 android:text="متجر الأدوات (MCP)"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/navApiKeys"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="29dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
@@ -1397,8 +1598,8 @@
             android:paddingHorizontal="6dp">
 
             <ImageView
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="10dp"
                 android:src="@drawable/ic_key"
                 app:tint="@color/pezo_accent" />
@@ -1409,7 +1610,7 @@
                 android:layout_weight="1"
                 android:text="مفاتيح API والمزودين"
                 android:textColor="@color/pezo_text_primary"
-                android:textSize="12.5sp" />
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>

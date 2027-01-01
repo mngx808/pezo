@@ -5,14 +5,17 @@ use serde_json::json;
 use tracing::{info, warn};
 
 use crate::app_control::{AppControlManager, UiNavigationAction};
-use crate::brain::{ActivatedNode, Brain, CheckpointInput, ConsolidationReport, NewNode, TaskRecord};
+use crate::attachments::process_attachments;
+use crate::brain::{
+    ActivatedNode, Brain, CheckpointInput, CompressContextResult, ConsolidationReport, NewNode,
+    TaskRecord, DEFAULT_MAX_CONTEXT_TOKENS,
+};
 use crate::browser_bridge::{BrowserBridge, BrowserCommand};
 use crate::cli_bridge::CliProviderBridge;
 use crate::config::MAX_STEP_RETRIES;
 use crate::error::{PezoError, Result};
 use crate::llm::{
-    ChatMessage, ImageAttachment, LlmClient, LlmOverride, LlmRequest, LlmRole, ProviderKind,
-    ThinkingEffort,
+    ChatMessage, LlmClient, LlmOverride, LlmRequest, LlmRole, ProviderKind, ThinkingEffort,
 };
 use crate::mcp_sandbox::McpSandboxManager;
 use crate::safety::{ApprovalDecision, ApprovalPolicy, SafetyGate};
@@ -21,6 +24,7 @@ use crate::ssh::SshManager;
 use crate::state::{PortableState, StateStore};
 use crate::telegram::TelegramBot;
 use crate::tools::{ToolCall, ToolExecutor, ToolOutput};
+use crate::turn_tracker::{describe_tool_step_ar, ExecutionStep, TurnTracker};
 use crate::web::{WebFetchRequest, WebFetcher, WebSearchItem, WebSearchRequest};
 
 const MAX_CHAT_TOOL_STEPS: usize = 8;
@@ -42,18 +46,19 @@ pub struct ChatAttachment {
     pub url: Option<String>,
 }
 
-/// Optional parameters for conversational chat (sessions, modes, auto-thinking, attachments).
+/// Optional parameters for conversational chat (sessions, modes, auto-thinking, attachments, live turn cancellation).
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {
     pub session_id: Option<String>,
     pub mode: String,
     pub thinking_auto: bool,
     pub attachments: Vec<ChatAttachment>,
+    pub turn_id: Option<String>,
 }
 
 /// Structured conversational reply returned by `POST /chat` (includes collapsible Thinking trace,
 /// session continuity, active agent tools badges, live UI control signals, STM→LTM consolidation card,
-/// Plan→Tasks handoff, and generated image output).
+/// Plan→Tasks handoff, execution steps, context meter stats, and generated image output).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatReply {
     pub session_id: String,
@@ -86,6 +91,12 @@ pub struct ChatReply {
     pub code_diffs: Vec<SelfFileDiff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_sources: Vec<WebSearchItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub execution_steps: Vec<ExecutionStep>,
+    #[serde(default)]
+    pub context_usage_percent: u8,
+    #[serde(default)]
+    pub estimated_tokens: usize,
 }
 
 /// One stage in Pezo's 10-step continuous autonomous loop (mirroring the project architecture blueprint).
@@ -163,6 +174,7 @@ pub struct AgentEngine {
     ssh: Option<Arc<SshManager>>,
     cli_bridge: Option<Arc<CliProviderBridge>>,
     browser: Option<Arc<BrowserBridge>>,
+    turn_tracker: Arc<TurnTracker>,
 }
 
 impl AgentEngine {
@@ -187,7 +199,12 @@ impl AgentEngine {
             ssh: None,
             cli_bridge: None,
             browser: None,
+            turn_tracker: Arc::new(TurnTracker::new()),
         }
+    }
+
+    pub fn turn_tracker(&self) -> &Arc<TurnTracker> {
+        &self.turn_tracker
     }
 
     pub fn with_self_dev(mut self, self_dev: Arc<SelfDevManager>) -> Self {
@@ -293,10 +310,19 @@ impl AgentEngine {
             None => self.brain.create_session(&title, mode)?.id,
         };
 
+        let turn_id = opts
+            .turn_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let turn_handle = self.turn_tracker.begin_turn(turn_id, session_id.clone());
+        let mut cancel_rx = turn_handle.subscribe_cancel();
+        self.turn_tracker
+            .push_step(&turn_handle, "🧠", "think", "جاري التفكير وتحليل الطلب...", "");
+
         let mut tools_used: Vec<String> = Vec::new();
-        let mut images: Vec<ImageAttachment> = Vec::new();
-        let mut doc_context = String::new();
-        let mut attachment_labels: Vec<String> = Vec::new();
         let mut generated_image_b64: Option<String> = None;
         let mut generated_image_mime: Option<String> = None;
         let mut ui_config_updated = false;
@@ -305,98 +331,94 @@ impl AgentEngine {
         let mut synthetic_diffs: Vec<SelfFileDiff> = Vec::new();
         let mut edited_files = false;
 
+        // Resolve optional leading `/slash` quick command or saved skill directive
+        let mut effective_user_text = user_text.to_string();
+        let mut slash_directive = String::new();
+        if let Some(resolved) = resolve_slash_command(&self.brain, user_text) {
+            tools_used.push(resolved.badge);
+            if resolved.trigger_consolidate {
+                if let Ok(rep) = self.brain.consolidate_stm("manual") {
+                    tools_used.push("STM→LTM Consolidated".into());
+                    consolidation_report = Some(rep);
+                }
+            }
+            if let Some(instr) = resolved.instruction_prefix {
+                slash_directive = format!("\n\n[Active Slash Command Directive]\n{instr}");
+            }
+            if !resolved.cleaned_prompt.is_empty() {
+                effective_user_text = resolved.cleaned_prompt;
+            }
+        }
+
         // Manual STM→LTM consolidation trigger ("فلتر تفكيرك" / "consolidate memory")
-        if wants_manual_consolidation(user_text) {
+        if consolidation_report.is_none() && wants_manual_consolidation(user_text) {
             if let Ok(rep) = self.brain.consolidate_stm("manual") {
                 tools_used.push("STM→LTM Consolidated".into());
                 consolidation_report = Some(rep);
             }
         }
 
-        for att in &opts.attachments {
-            let kind = att.kind.trim().to_lowercase();
-            let label = if att.name.trim().is_empty() {
-                att.url.clone().unwrap_or_else(|| kind.clone())
-            } else {
-                att.name.clone()
-            };
-            attachment_labels.push(label.clone());
+        let processed_att = process_attachments(&opts.attachments);
+        let mut images = processed_att.images;
+        let mut doc_context = processed_att.doc_context;
+        let attachment_labels = processed_att.labels;
+        for t in processed_att.tools_used {
+            if !tools_used.iter().any(|existing| existing == &t) {
+                tools_used.push(t);
+            }
+        }
 
-            match kind.as_str() {
-                "image" => {
-                    if let Some(ref b64) = att.base64_data {
-                        if !b64.trim().is_empty() {
-                            images.push(ImageAttachment {
-                                mime_type: if att.mime_type.trim().is_empty() {
-                                    "image/jpeg".into()
-                                } else {
-                                    att.mime_type.clone()
-                                },
-                                base64_data: b64.trim().to_string(),
-                            });
-                            if !tools_used.iter().any(|t| t == "Vision") {
-                                tools_used.push("Vision".into());
-                            }
+        for url_str in processed_att.pending_urls {
+            if let Some(ref web) = self.web {
+                self.turn_tracker
+                    .push_step(&turn_handle, "📄", "web_fetch", "قراءة المصدر...", &url_str);
+                let fetch_res = run_cancellable(
+                    &mut cancel_rx,
+                    web.fetch(&WebFetchRequest {
+                        url: url_str.clone(),
+                        max_chars: Some(6000),
+                        render_js: false,
+                    }),
+                )
+                .await;
+                match fetch_res {
+                    Ok(Ok(fetched)) => {
+                        doc_context.push_str(&format!(
+                            "\n\n--- Web Page ({}) ---\nTitle: {}\n{}\n--- End Web Page ---",
+                            fetched.url,
+                            fetched.title.as_deref().unwrap_or("Web"),
+                            fetched.markdown
+                        ));
+                        if !tools_used.iter().any(|t| t == "Web Fetch") {
+                            tools_used.push("Web Fetch".into());
                         }
                     }
-                }
-                "document" | "pdf" | "file" => {
-                    if let Some(ref txt) = att.text_content {
-                        if !txt.trim().is_empty() {
-                            let excerpt = truncate_chars(txt.trim(), 12000);
-                            doc_context.push_str(&format!(
-                                "\n\n--- Attached File ({}) ---\n{}\n--- End File ---",
-                                label, excerpt
-                            ));
-                            let tag = if kind == "pdf" || label.to_lowercase().ends_with(".pdf") {
-                                "Read PDF"
-                            } else {
-                                "Read File"
-                            };
-                            if !tools_used.iter().any(|t| t == tag) {
-                                tools_used.push(tag.into());
-                            }
-                        }
+                    Ok(Err(_)) => {}
+                    Err(cancel_err) => {
+                        self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                        return Err(cancel_err);
                     }
                 }
-                "url" => {
-                    if let Some(ref url_str) = att.url {
-                        if let Some(ref web) = self.web {
-                            if let Ok(fetched) = web
-                                .fetch(&WebFetchRequest {
-                                    url: url_str.clone(),
-                                    max_chars: Some(6000),
-                                    render_js: false,
-                                })
-                                .await
-                            {
-                                doc_context.push_str(&format!(
-                                    "\n\n--- Web Page ({}) ---\nTitle: {}\n{}\n--- End Web Page ---",
-                                    fetched.url,
-                                    fetched.title.as_deref().unwrap_or("Web"),
-                                    fetched.markdown
-                                ));
-                                if !tools_used.iter().any(|t| t == "Web Fetch") {
-                                    tools_used.push("Web Fetch".into());
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
         }
 
         // Autonomous Key-Aware Image Generation + Optional Automatic Vision Review
         let mut image_gen_context = String::new();
-        if wants_image_generation(user_text) {
-            match self.llm.generate_image(user_text).await {
-                Ok(gen) => {
+        if wants_image_generation(&effective_user_text) {
+            self.turn_tracker
+                .push_step(&turn_handle, "🎨", "image_gen", "توليد الصورة...", "");
+            let gen_res = run_cancellable(
+                &mut cancel_rx,
+                self.llm.generate_image(&effective_user_text),
+            )
+            .await;
+            match gen_res {
+                Ok(Ok(gen)) => {
                     tools_used.push(format!("Image Gen ({})", gen.model));
                     generated_image_b64 = Some(gen.base64_data.clone());
                     generated_image_mime = Some(gen.mime_type.clone());
-                    if wants_image_review(user_text) {
-                        images.push(ImageAttachment {
+                    if wants_image_review(&effective_user_text) {
+                        images.push(crate::llm::ImageAttachment {
                             mime_type: gen.mime_type.clone(),
                             base64_data: gen.base64_data,
                         });
@@ -412,10 +434,14 @@ impl AgentEngine {
                         );
                     }
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     image_gen_context = format!(
                         "\n\n[System Note: No raster image API key was available ({err}). You CAN still draw rich offline visuals immediately by emitting a clean ```svg ... ``` block (valid standalone SVG with viewBox and dark theme colors) which Pezo renders natively offline!]"
                     );
+                }
+                Err(cancel_err) => {
+                    self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                    return Err(cancel_err);
                 }
             }
         }
@@ -570,11 +596,28 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
              Reply naturally in the same language the user writes (Arabic, Egyptian Arabic, English, or mixed).{rules_ctx}{skills_ctx}{memory_ctx}{mcp_section}"
         );
 
-        // Build conversational history (last 8 turns in this session)
+        // Build conversational history (always include compressed context summary + last 6 recent messages)
         let mut messages = vec![ChatMessage::system(system_prompt)];
-        if let Ok(history) = self.brain.list_chat_messages(&session_id, 12) {
+        if let Ok(history) = self.brain.list_chat_messages(&session_id, 60) {
             let len = history.len();
-            for prev in history.into_iter().take(len.saturating_sub(1)).rev().take(6).rev() {
+            let prior: Vec<_> = history.into_iter().take(len.saturating_sub(1)).collect();
+            if let Some(summary_msg) = prior
+                .iter()
+                .find(|m| m.model_meta.as_deref() == Some("context_summary"))
+            {
+                messages.push(ChatMessage::assistant(format!(
+                    "[ملخص السياق السابق المضغوط]\n{}",
+                    summary_msg.content
+                )));
+            }
+            let mut recent_non_summary: Vec<_> = prior
+                .into_iter()
+                .filter(|m| m.model_meta.as_deref() != Some("context_summary"))
+                .rev()
+                .take(6)
+                .collect();
+            recent_non_summary.reverse();
+            for prev in recent_non_summary {
                 if prev.role == "assistant" {
                     messages.push(ChatMessage::assistant(prev.content));
                 } else {
@@ -583,7 +626,7 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             }
         }
 
-        let final_user_prompt = format!("{user_text}{doc_context}{image_gen_context}");
+        let final_user_prompt = format!("{effective_user_text}{slash_directive}{doc_context}{image_gen_context}");
         if images.is_empty() {
             messages.push(ChatMessage::user(final_user_prompt));
         } else {
@@ -606,9 +649,9 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             override_cfg.thinking
         };
 
-        let mut last_resp = self
-            .llm
-            .complete(LlmRequest {
+        let first_resp = run_cancellable(
+            &mut cancel_rx,
+            self.llm.complete(LlmRequest {
                 role: if mode == "tasks" { LlmRole::Coder } else { LlmRole::Planner },
                 messages: messages.clone(),
                 temperature: if mode == "learn" { 0.45 } else { 0.35 },
@@ -616,13 +659,29 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                 provider_override: override_cfg.provider,
                 model_override: override_cfg.model.clone(),
                 thinking: effective_thinking,
-            })
-            .await?;
+            }),
+        )
+        .await;
+        let mut last_resp = match first_resp {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                self.turn_tracker.finish_turn(&turn_handle, "error");
+                return Err(e);
+            }
+            Err(cancel_err) => {
+                self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                return Err(cancel_err);
+            }
+        };
 
         let mut combined_thinking = last_resp.thinking.clone();
         let mut hit_tool_cap = false;
 
         for step_idx in 0..MAX_CHAT_TOOL_STEPS {
+            if turn_handle.is_cancelled() {
+                self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                return Err(PezoError::Cancelled("turn stopped by user".into()));
+            }
             let calls = extract_pezo_tool_calls(&last_resp.content);
             if calls.is_empty() {
                 break;
@@ -633,10 +692,23 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
 
             let mut observations = Vec::new();
             for call in calls {
+                if turn_handle.is_cancelled() {
+                    self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                    return Err(PezoError::Cancelled("turn stopped by user".into()));
+                }
                 let badge = format_tool_badge(&call);
                 if !tools_used.iter().any(|t| t == &badge) {
                     tools_used.push(badge);
                 }
+
+                let (step_icon, step_label, step_detail) = describe_tool_step_ar(&call);
+                self.turn_tracker.push_step(
+                    &turn_handle,
+                    step_icon,
+                    call.tool_name(),
+                    step_label,
+                    &step_detail,
+                );
 
                 if matches!(call, ToolCall::UpdateUiConfig { .. } | ToolCall::ManageModels { .. }) {
                     ui_config_updated = true;
@@ -657,8 +729,9 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                             assessment.reason
                         )
                     } else {
-                        match self.dispatch_tool(&call).await {
-                            Ok(out) => {
+                        let tool_res = run_cancellable(&mut cancel_rx, self.dispatch_tool(&call)).await;
+                        match tool_res {
+                            Ok(Ok(out)) => {
                                 if let ToolCall::WebSearch { .. } = &call {
                                     if let Some(arr) = out.data.get("results").and_then(|v| v.as_array()) {
                                         for item in arr {
@@ -690,7 +763,11 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                                 let clipped = truncate_chars(&data_str, 12000);
                                 format!("[Tool Result: {}]\nSummary: {}\nData: {clipped}", out.tool, out.summary)
                             }
-                            Err(e) => format!("[Tool Result: {} — ERROR]\n{e}", call.tool_name()),
+                            Ok(Err(e)) => format!("[Tool Result: {} — ERROR]\n{e}", call.tool_name()),
+                            Err(cancel_err) => {
+                                self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                                return Err(cancel_err);
+                            }
                         }
                     }
                 };
@@ -704,9 +781,11 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             }
             messages.push(ChatMessage::user(next_user));
 
-            let next_resp = self
-                .llm
-                .complete(LlmRequest {
+            self.turn_tracker
+                .push_step(&turn_handle, "🧠", "synthesize", "جاري صياغة الرد...", "");
+            let next_res = run_cancellable(
+                &mut cancel_rx,
+                self.llm.complete(LlmRequest {
                     role: if mode == "tasks" { LlmRole::Coder } else { LlmRole::Planner },
                     messages: messages.clone(),
                     temperature: 0.3,
@@ -714,8 +793,20 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
                     provider_override: override_cfg.provider,
                     model_override: override_cfg.model.clone(),
                     thinking: effective_thinking,
-                })
-                .await?;
+                }),
+            )
+            .await;
+            let next_resp = match next_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    self.turn_tracker.finish_turn(&turn_handle, "error");
+                    return Err(e);
+                }
+                Err(cancel_err) => {
+                    self.turn_tracker.finish_turn(&turn_handle, "cancelled");
+                    return Err(cancel_err);
+                }
+            };
             if let Some(ref t) = next_resp.thinking {
                 combined_thinking = match combined_thinking {
                     Some(prev) => Some(format!("{prev}\n\n---\n\n{t}")),
@@ -764,6 +855,12 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
 
         let (suggested_mode, executable_plan) = detect_smart_handoff(mode, user_text, &final_reply);
         let pending_stm_count = self.brain.pending_stm_count().unwrap_or(0);
+        let ctx_stats = self
+            .brain
+            .session_context_stats(&session_id, DEFAULT_MAX_CONTEXT_TOKENS)
+            .ok();
+        self.turn_tracker.finish_turn(&turn_handle, "done");
+        let execution_steps = turn_handle.snapshot().steps;
 
         Ok(ChatReply {
             session_id,
@@ -786,7 +883,92 @@ Always ACTUALLY call tools instead of guessing, and leave NO `<pezo_tool>` tags 
             pending_stm_count,
             code_diffs,
             web_sources,
+            execution_steps,
+            context_usage_percent: ctx_stats.as_ref().map(|s| s.usage_percent).unwrap_or(0),
+            estimated_tokens: ctx_stats.as_ref().map(|s| s.estimated_tokens).unwrap_or(0),
         })
+    }
+
+    /// Summarizes older turns in a session to free context tokens (uses LLM when available,
+    /// otherwise falls back cleanly to a deterministic extractive bullet summary).
+    pub async fn compress_session_context(
+        &self,
+        session_id: &str,
+        keep_recent: usize,
+        override_cfg: &LlmOverride,
+    ) -> Result<CompressContextResult> {
+        let msgs = self.brain.list_chat_messages(session_id, 500)?;
+        let keep = keep_recent.max(1);
+        if msgs.len() <= keep {
+            return self
+                .brain
+                .compress_session_messages(session_id, "", keep);
+        }
+        let split_at = msgs.len() - keep;
+        let older = &msgs[..split_at];
+
+        let mut transcript = String::new();
+        for m in older.iter().take(40) {
+            let role_label = if m.role == "user" { "المستخدم" } else { "بيزو" };
+            let snippet = truncate_chars(m.content.trim(), 220);
+            transcript.push_str(&format!("- {role_label}: {snippet}\n"));
+        }
+
+        let summary_attempt = self
+            .llm
+            .complete(LlmRequest {
+                role: LlmRole::Planner,
+                messages: vec![
+                    ChatMessage::system(
+                        "لخّص المحادثة التالية بإيجاز في نقاط عربية واضحة (بحد أقصى 6 نقاط) مع الحفاظ على الحقائق والقرارات والأسماء فقط بدون مسارات خام.",
+                    ),
+                    ChatMessage::user(transcript.clone()),
+                ],
+                temperature: 0.2,
+                max_tokens: Some(450),
+                provider_override: override_cfg.provider,
+                model_override: override_cfg.model.clone(),
+                thinking: ThinkingEffort::Off,
+            })
+            .await;
+
+        let summary = match summary_attempt {
+            Ok(resp) if !resp.content.trim().is_empty() => strip_pezo_tool_tags(&resp.content),
+            _ => {
+                let mut lines = vec!["ملخص الجلسة السابقة:".to_string()];
+                for m in older.iter().take(6) {
+                    let role_label = if m.role == "user" { "طلب" } else { "رد" };
+                    let snippet = truncate_chars(m.content.trim(), 90);
+                    lines.push(format!("• {role_label}: {snippet}"));
+                }
+                if older.len() > 6 {
+                    lines.push(format!("• ... بالإضافة إلى {} رسائل أخرى مختصرة.", older.len() - 6));
+                }
+                lines.join("\n")
+            }
+        };
+
+        self.brain
+            .compress_session_messages(session_id, &summary, keep)
+    }
+
+    /// Returns built-in Arabic `/slash` quick commands plus all enabled user/learned skills from `pezo_brain.db`.
+    pub fn list_slash_commands(&self) -> Result<Vec<SlashCommandEntry>> {
+        let mut out = builtin_slash_commands();
+        for skill in self.brain.list_skills()? {
+            if !skill.enabled {
+                continue;
+            }
+            let slug = slugify_skill_command(&skill.name, &skill.id);
+            out.push(SlashCommandEntry {
+                command: format!("/{slug}"),
+                label: skill.name,
+                description: skill.description,
+                kind: "skill".into(),
+                instructions: skill.instructions,
+            });
+        }
+        Ok(out)
     }
 
     /// Creates a new task, recalls memory via Spreading Activation, plans steps,
@@ -2338,6 +2520,220 @@ fn detect_smart_handoff(mode: &str, user_text: &str, reply: &str) -> (Option<Str
     (None, None)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlashCommandEntry {
+    pub command: String,
+    pub label: String,
+    pub description: String,
+    /// "builtin" | "skill"
+    pub kind: String,
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedSlashCommand {
+    pub command: String,
+    pub badge: String,
+    pub cleaned_prompt: String,
+    pub instruction_prefix: Option<String>,
+    pub trigger_consolidate: bool,
+}
+
+pub fn builtin_slash_commands() -> Vec<SlashCommandEntry> {
+    vec![
+        SlashCommandEntry {
+            command: "/تلخيص".into(),
+            label: "تلخيص (Summarize)".into(),
+            description: "تلخيص النص أو المرفقات في نقاط واضحة".into(),
+            kind: "builtin".into(),
+            instructions: "Summarize concisely in clear Arabic bullet points highlighting key decisions and facts.".into(),
+        },
+        SlashCommandEntry {
+            command: "/بحث".into(),
+            label: "بحث (Web Search)".into(),
+            description: "بحث حي في الإنترنت مع ذكر المصادر".into(),
+            kind: "builtin".into(),
+            instructions: "MUST call the `web_search` tool first for this query, inspect relevant results, and cite real returned URLs.".into(),
+        },
+        SlashCommandEntry {
+            command: "/فحص".into(),
+            label: "فحص (Inspect)".into(),
+            description: "فحص الكود أو الملفات أو الروابط بدقة".into(),
+            kind: "builtin".into(),
+            instructions: "Inspect carefully for bugs, risks, missing edge cases, and concrete improvements in the user's language.".into(),
+        },
+        SlashCommandEntry {
+            command: "/فلتر".into(),
+            label: "فلتر (Consolidate)".into(),
+            description: "تصفية الذاكرة قصيرة المدى ودمجها (STM→LTM)".into(),
+            kind: "builtin".into(),
+            instructions: "Report clearly on the STM→LTM consolidation performed just now.".into(),
+        },
+        SlashCommandEntry {
+            command: "/مهمة".into(),
+            label: "مهمة (Task)".into(),
+            description: "تشغيل دورة المهام المستمرة من 10 مراحل".into(),
+            kind: "builtin".into(),
+            instructions: "Execute step-by-step using available tools under the Safety Gate.".into(),
+        },
+        SlashCommandEntry {
+            command: "/ضغط".into(),
+            label: "ضغط السياق (Compress)".into(),
+            description: "تلخيص وضغط الرسائل القديمة لتوفير التوكنز".into(),
+            kind: "builtin".into(),
+            instructions: "Confirm concisely that older session messages can be compressed via the context meter.".into(),
+        },
+    ]
+}
+
+fn slugify_skill_command(name: &str, id: &str) -> String {
+    let source = if !id.trim().is_empty() { id.trim() } else { name.trim() };
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in source.to_lowercase().chars() {
+        if c.is_alphanumeric() || ('\u{0600}'..='\u{06FF}').contains(&c) {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "skill".into()
+    } else {
+        trimmed
+    }
+}
+
+pub fn resolve_slash_command(brain: &Brain, raw_input: &str) -> Option<ResolvedSlashCommand> {
+    let trimmed = raw_input.trim();
+    if !trimmed.starts_with('/') || trimmed.len() < 2 {
+        return None;
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let token = parts.next()?.trim();
+    let rest = parts.next().unwrap_or("").trim().to_string();
+    let tok_lower = token.to_lowercase();
+
+    match tok_lower.as_str() {
+        "/تلخيص" | "/summarize" | "/sum" => {
+            return Some(ResolvedSlashCommand {
+                command: "/تلخيص".into(),
+                badge: "Slash: /تلخيص".into(),
+                cleaned_prompt: if rest.is_empty() {
+                    "لخّص المحتوى أو المحادثة السابقة بإيجاز.".into()
+                } else {
+                    rest
+                },
+                instruction_prefix: Some(builtin_slash_commands()[0].instructions.clone()),
+                trigger_consolidate: false,
+            });
+        }
+        "/بحث" | "/search" => {
+            return Some(ResolvedSlashCommand {
+                command: "/بحث".into(),
+                badge: "Slash: /بحث".into(),
+                cleaned_prompt: rest,
+                instruction_prefix: Some(builtin_slash_commands()[1].instructions.clone()),
+                trigger_consolidate: false,
+            });
+        }
+        "/فحص" | "/inspect" => {
+            return Some(ResolvedSlashCommand {
+                command: "/فحص".into(),
+                badge: "Slash: /فحص".into(),
+                cleaned_prompt: rest,
+                instruction_prefix: Some(builtin_slash_commands()[2].instructions.clone()),
+                trigger_consolidate: false,
+            });
+        }
+        "/فلتر" | "/consolidate" => {
+            return Some(ResolvedSlashCommand {
+                command: "/فلتر".into(),
+                badge: "Slash: /فلتر".into(),
+                cleaned_prompt: if rest.is_empty() {
+                    "فلتر تفكيرك ولخّص نتيجة الدمج.".into()
+                } else {
+                    rest
+                },
+                instruction_prefix: Some(builtin_slash_commands()[3].instructions.clone()),
+                trigger_consolidate: true,
+            });
+        }
+        "/مهمة" | "/task" => {
+            return Some(ResolvedSlashCommand {
+                command: "/مهمة".into(),
+                badge: "Slash: /مهمة".into(),
+                cleaned_prompt: rest,
+                instruction_prefix: Some(builtin_slash_commands()[4].instructions.clone()),
+                trigger_consolidate: false,
+            });
+        }
+        "/ضغط" | "/compress" => {
+            return Some(ResolvedSlashCommand {
+                command: "/ضغط".into(),
+                badge: "Slash: /ضغط".into(),
+                cleaned_prompt: if rest.is_empty() {
+                    "اضغط السياق الحالي وقدّم ملخصاً مقتضباً.".into()
+                } else {
+                    rest
+                },
+                instruction_prefix: Some(builtin_slash_commands()[5].instructions.clone()),
+                trigger_consolidate: false,
+            });
+        }
+        _ => {}
+    }
+
+    let wanted = tok_lower.trim_start_matches('/');
+    if let Ok(skills) = brain.list_skills() {
+        for skill in skills.into_iter().filter(|s| s.enabled) {
+            let slug = slugify_skill_command(&skill.name, &skill.id);
+            let name_lower = skill.name.trim().to_lowercase();
+            let id_lower = skill.id.trim().to_lowercase();
+            if slug == wanted || name_lower == wanted || id_lower == wanted {
+                return Some(ResolvedSlashCommand {
+                    command: format!("/{slug}"),
+                    badge: format!("Skill: {}", skill.name),
+                    cleaned_prompt: if rest.is_empty() {
+                        format!("طبّق مهارة {} الآن.", skill.name)
+                    } else {
+                        rest
+                    },
+                    instruction_prefix: Some(skill.instructions),
+                    trigger_consolidate: false,
+                });
+            }
+        }
+    }
+    None
+}
+
+async fn run_cancellable<F, T>(
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+    fut: F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if *cancel_rx.borrow() {
+        return Err(PezoError::Cancelled("turn stopped by user".into()));
+    }
+    tokio::pin!(fut);
+    let was_cancelled = tokio::select! {
+        biased;
+        changed = cancel_rx.wait_for(|v| *v) => changed.is_ok(),
+        res = &mut fut => return Ok(res),
+    };
+    if was_cancelled {
+        Err(PezoError::Cancelled("turn stopped by user".into()))
+    } else {
+        Ok(fut.await)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2600,5 +2996,151 @@ mod tests {
         assert!(sys.contains("اسمي"));
         assert!(sys.contains("NEVER dump raw internal file paths"));
         assert!(sys.contains("web_search"));
+    }
+
+    struct DelayedLlm {
+        delay_ms: u64,
+    }
+
+    #[async_trait]
+    impl LlmClient for DelayedLlm {
+        async fn complete(&self, _request: LlmRequest) -> Result<LlmResponse> {
+            tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
+            Ok(LlmResponse {
+                content: r#"<pezo_tool>{"tool":"write_file","path":"should_never_exist.txt","content":"bad","reason":"test"}</pezo_tool>"#.into(),
+                thinking: None,
+                provider: ProviderKind::Mock,
+                model: "delayed-mock".into(),
+                fallback_used: false,
+            })
+        }
+
+        fn provider_statuses(&self) -> Vec<ProviderStatus> {
+            vec![]
+        }
+
+        async fn test_provider(
+            &self,
+            provider: ProviderKind,
+            _key_override: Option<&str>,
+        ) -> ProviderTestResult {
+            ProviderTestResult {
+                ok: true,
+                provider: provider.to_string(),
+                latency_ms: 1,
+                message: "ok".into(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn phase3_cancel_aborts_turn_immediately_without_running_tools() {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path().join("pezo_brain.db")).unwrap();
+        let state = StateStore::new(dir.path().join("state.json"));
+        let engine = AgentEngine::new(
+            brain,
+            state,
+            Arc::new(DelayedLlm { delay_ms: 4_000 }),
+            ToolExecutor::new(dir.path().to_path_buf()),
+            SafetyGate::default(),
+        );
+        let tracker = engine.turn_tracker().clone();
+
+        let eng_clone = engine.clone();
+        let task = tokio::spawn(async move {
+            eng_clone
+                .chat_with_options(
+                    "اختبار الإيقاف الفوري",
+                    &LlmOverride::default(),
+                    &ChatOptions {
+                        session_id: Some("cancel-sess".into()),
+                        mode: "tasks".into(),
+                        turn_id: Some("turn-cancel-1".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert!(tracker.cancel(Some("turn-cancel-1"), None));
+
+        let err = task.await.unwrap().unwrap_err();
+        assert!(matches!(err, PezoError::Cancelled(_)), "expected Cancelled, got {err:?}");
+        assert!(!dir.path().join("should_never_exist.txt").exists());
+        let snap = tracker.snapshot(Some("turn-cancel-1"), None).unwrap();
+        assert!(snap.cancelled);
+        assert!(!snap.active);
+    }
+
+    #[tokio::test]
+    async fn phase3_context_compression_and_slash_commands_work() {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path().join("pezo_brain.db")).unwrap();
+        let state = StateStore::new(dir.path().join("state.json"));
+        brain
+            .upsert_skill(
+                Some("arabic-reviewer"),
+                "Arabic Code Reviewer",
+                "Reviews Arabic docs and Kotlin code",
+                "Always review carefully for RTL and clarity.",
+                "custom",
+                true,
+            )
+            .unwrap();
+
+        let llm = Arc::new(CapturingLlm {
+            captured_system: Mutex::new(None),
+        });
+        let engine = AgentEngine::new(
+            brain.clone(),
+            state,
+            llm.clone(),
+            ToolExecutor::new(dir.path().to_path_buf()),
+            SafetyGate::default(),
+        );
+
+        let cmds = engine.list_slash_commands().unwrap();
+        assert!(cmds.iter().any(|c| c.command == "/تلخيص"));
+        assert!(cmds.iter().any(|c| c.command == "/بحث"));
+        assert!(cmds.iter().any(|c| c.command == "/فحص"));
+        assert!(cmds.iter().any(|c| c.command == "/فلتر"));
+        assert!(cmds.iter().any(|c| c.command == "/arabic-reviewer"));
+
+        let slash_reply = engine
+            .chat_with_options("/تلخيص هذه الفقرة الطويلة", &LlmOverride::default(), &ChatOptions::default())
+            .await
+            .unwrap();
+        assert!(slash_reply.tools_used.iter().any(|t| t == "Slash: /تلخيص"));
+
+        let sess = brain.create_session("محادثة طويلة للاختبار", "chat").unwrap();
+        for i in 1..=10 {
+            brain
+                .append_chat_message(
+                    &sess.id,
+                    if i % 2 == 0 { "assistant" } else { "user" },
+                    &format!("رسالة رقم {i}: شرح تفصيلي جداً لمكونات بيزو ومعمارية الذكاء الاصطناعي المحلية على أندرويد. {}", "تفاصيل إضافية ".repeat(12)),
+                    None,
+                    None,
+                    &[],
+                    &[],
+                )
+                .unwrap();
+        }
+        let before = brain.session_context_stats(&sess.id, 16_000).unwrap();
+        assert_eq!(before.message_count, 10);
+        assert!(before.estimated_tokens > 300);
+
+        let comp = engine
+            .compress_session_context(&sess.id, 4, &LlmOverride::default())
+            .await
+            .unwrap();
+        assert_eq!(comp.compressed_messages, 6);
+        assert_eq!(comp.kept_messages, 5); // 1 summary + 4 kept recent
+        assert!(comp.tokens_after < comp.tokens_before);
+
+        let after = brain.session_context_stats(&sess.id, 16_000).unwrap();
+        assert!(after.has_summary);
     }
 }

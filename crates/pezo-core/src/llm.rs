@@ -579,7 +579,11 @@ pub fn infer_model_capabilities(provider: ProviderKind, model_id: &str) -> (Vec<
         || m.contains("o4")
         || m.contains("omni")
         || m.contains("vision")
-        || m.contains("-vl");
+        || m.contains("-vl")
+        || m.contains("qwen2.5-vl")
+        || m.contains("qwen-vl")
+        || m.contains("llava")
+        || m.contains("pixtral");
     let pdf = m.contains("gemini") || m.contains("claude") || m.contains("gpt-4") || m.contains("omni");
     let badge = if levels.len() >= 4 && vision {
         "Vision • 4 Tiers".into()

@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Zero-bloat Kotlin HTTP client communicating with `pezo-core`'s localhost REST API
@@ -20,7 +21,19 @@ class PezoApiClient(
     private val connectTimeoutMs: Int = 10_000,
     private val readTimeoutMs: Int = 60_000,
 ) {
+    private val activeChatConn = AtomicReference<HttpURLConnection?>(null)
+
     private fun baseUrl(): String = baseUrlProvider().trim().trimEnd('/')
+
+    /** Immediately disconnects any in-flight `/chat` HTTP socket without blocking the UI thread. */
+    fun abortActiveChat() {
+        val conn = activeChatConn.getAndSet(null)
+        if (conn != null) {
+            Thread {
+                runCatching { conn.disconnect() }
+            }.start()
+        }
+    }
 
     suspend fun getHealth(): HealthStatus = withContext(Dispatchers.IO) {
         val raw = requestJson("GET", "/health", null)
@@ -31,7 +44,7 @@ class PezoApiClient(
 
         HealthStatus(
             ok = json.optString("status") == "ok",
-            version = json.optString("version", "0.5.0"),
+            version = json.optString("version", "0.8.0"),
             nodes = brain.optInt("nodes", 0),
             synapses = brain.optInt("synapses", 0),
             checkpoints = brain.optInt("checkpoints", 0),
@@ -50,6 +63,7 @@ class PezoApiClient(
         sessionId: String? = null,
         mode: String = "chat",
         attachments: List<ChatAttachmentPayload> = emptyList(),
+        turnId: String? = null,
     ): ChatResponse = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("message", message)
@@ -58,6 +72,7 @@ class PezoApiClient(
         if (!provider.isNullOrBlank()) payload.put("provider", provider)
         if (!model.isNullOrBlank()) payload.put("model", model)
         if (!sessionId.isNullOrBlank()) payload.put("session_id", sessionId)
+        if (!turnId.isNullOrBlank()) payload.put("turn_id", turnId)
         if (attachments.isNotEmpty()) {
             val arr = JSONArray()
             for (att in attachments) {
@@ -73,7 +88,22 @@ class PezoApiClient(
             payload.put("attachments", arr)
         }
 
-        val raw = requestJson("POST", "/chat", payload.toString())
+        val conn = openConnection("POST", "/chat")
+        activeChatConn.set(conn)
+        val raw = try {
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val text = readResponseText(conn, code)
+            if (code !in 200..299) {
+                throw IllegalStateException(extractErrorMessage(text).ifBlank { "HTTP $code on POST /chat" })
+            }
+            text
+        } finally {
+            activeChatConn.compareAndSet(conn, null)
+        }
+
         val json = JSONObject(raw)
         val toolsArr = json.optJSONArray("tools_used")
         val tools = ArrayList<String>()
@@ -128,6 +158,7 @@ class PezoApiClient(
                 }
             }
         }
+        val executionSteps = parseExecutionSteps(json.optJSONArray("execution_steps"))
         ChatResponse(
             sessionId = json.optString("session_id", sessionId.orEmpty()),
             reply = json.optString("reply", ""),
@@ -149,6 +180,9 @@ class PezoApiClient(
             pendingStmCount = json.optInt("pending_stm_count", 0),
             codeDiffs = codeDiffs,
             webSources = webSources,
+            executionSteps = executionSteps,
+            contextUsagePercent = json.optInt("context_usage_percent", 0),
+            estimatedTokens = json.optInt("estimated_tokens", 0),
         )
     }
 
@@ -1217,6 +1251,194 @@ class PezoApiClient(
     suspend fun browserReleaseControl(): BrowserStateItem = withContext(Dispatchers.IO) {
         parseBrowserState(JSONObject(requestJson("POST", "/browser/release-control", "{}")))
     }
+
+    // =========================================================================
+    // Phase 3: Live Execution Steps & Stop, Context Meter/Compress,
+    // Slash Commands, Scheduled Tasks & Local Secret-Free Backup
+    // =========================================================================
+
+    suspend fun getChatProgress(turnId: String? = null, sessionId: String? = null): ChatProgressSnapshot =
+        withContext(Dispatchers.IO) {
+            val params = ArrayList<String>()
+            if (!turnId.isNullOrBlank()) params.add("turn_id=${enc(turnId)}")
+            if (!sessionId.isNullOrBlank()) params.add("session_id=${enc(sessionId)}")
+            val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+            val json = JSONObject(requestJson("GET", "/chat/progress$qs", null))
+            ChatProgressSnapshot(
+                turnId = json.optString("turn_id", turnId.orEmpty()),
+                sessionId = json.optString("session_id", sessionId.orEmpty()),
+                active = json.optBoolean("active", false),
+                cancelled = json.optBoolean("cancelled", false),
+                currentStepLabel = json.optString("current_step_label", ""),
+                steps = parseExecutionSteps(json.optJSONArray("steps")),
+            )
+        }
+
+    suspend fun cancelChatTurn(turnId: String? = null, sessionId: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            if (!turnId.isNullOrBlank()) body.put("turn_id", turnId)
+            if (!sessionId.isNullOrBlank()) body.put("session_id", sessionId)
+            JSONObject(requestJson("POST", "/chat/cancel", body.toString()))
+                .optBoolean("cancelled", false)
+        }
+
+    suspend fun getSessionContext(sessionId: String, maxTokens: Int = 16_000): SessionContextStatsItem =
+        withContext(Dispatchers.IO) {
+            val raw = requestJson("GET", "/sessions/${enc(sessionId)}/context?max_tokens=$maxTokens", null)
+            val o = JSONObject(raw)
+            SessionContextStatsItem(
+                sessionId = o.optString("session_id", sessionId),
+                messageCount = o.optInt("message_count", 0),
+                estimatedTokens = o.optInt("estimated_tokens", 0),
+                maxContextTokens = o.optInt("max_context_tokens", maxTokens),
+                usagePercent = o.optInt("usage_percent", 0),
+                hasSummary = o.optBoolean("has_summary", false),
+            )
+        }
+
+    suspend fun compressSession(
+        sessionId: String,
+        keepRecent: Int = 4,
+        provider: String? = null,
+        model: String? = null,
+    ): CompressContextResultItem = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("keep_recent", keepRecent)
+        if (!provider.isNullOrBlank()) body.put("provider", provider)
+        if (!model.isNullOrBlank()) body.put("model", model)
+        val o = JSONObject(requestJson("POST", "/sessions/${enc(sessionId)}/compress", body.toString()))
+        CompressContextResultItem(
+            sessionId = o.optString("session_id", sessionId),
+            compressedMessages = o.optInt("compressed_messages", 0),
+            keptMessages = o.optInt("kept_messages", 0),
+            tokensBefore = o.optInt("tokens_before", 0),
+            tokensAfter = o.optInt("tokens_after", 0),
+            summary = o.optString("summary", ""),
+        )
+    }
+
+    suspend fun listSlashCommands(): List<SlashCommandItem> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(requestJson("GET", "/commands/slash", null))
+            .optJSONArray("commands") ?: return@withContext emptyList()
+        val out = ArrayList<SlashCommandItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                SlashCommandItem(
+                    command = o.optString("command", ""),
+                    label = o.optString("label", ""),
+                    description = o.optString("description", ""),
+                    kind = o.optString("kind", "builtin"),
+                    instructions = o.optString("instructions", ""),
+                ),
+            )
+        }
+        out
+    }
+
+    suspend fun listScheduledTasks(): List<ScheduledTaskItem> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(requestJson("GET", "/scheduled-tasks", null))
+            .optJSONArray("tasks") ?: return@withContext emptyList()
+        val out = ArrayList<ScheduledTaskItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            out.add(parseScheduledTask(arr.getJSONObject(i)))
+        }
+        out
+    }
+
+    suspend fun upsertScheduledTask(task: ScheduledTaskItem): ScheduledTaskItem =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("id", task.id)
+                .put("title", task.title)
+                .put("prompt", task.prompt)
+                .put("schedule_kind", task.scheduleKind)
+                .put("interval_minutes", task.intervalMinutes)
+                .put("enabled", task.enabled)
+            parseScheduledTask(JSONObject(requestJson("POST", "/scheduled-tasks", body.toString())))
+        }
+
+    suspend fun toggleScheduledTask(id: String, enabled: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("enabled", enabled).toString()
+            JSONObject(requestJson("PATCH", "/scheduled-tasks/${enc(id)}", body))
+                .optBoolean("updated", false)
+        }
+
+    suspend fun deleteScheduledTask(id: String): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(requestJson("DELETE", "/scheduled-tasks/${enc(id)}", null))
+            .optBoolean("deleted", false)
+    }
+
+    suspend fun runScheduledTask(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val o = JSONObject(requestJson("POST", "/scheduled-tasks/${enc(id)}/run", "{}"))
+        o.optBoolean("ok", false) to o.optString("result", "")
+    }
+
+    suspend fun exportBackupZip(): ByteArray = withContext(Dispatchers.IO) {
+        val conn = openConnection("GET", "/backup/export")
+        conn.setRequestProperty("Accept", "application/zip")
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val errText = readResponseText(conn, code)
+            throw IllegalStateException(extractErrorMessage(errText).ifBlank { "HTTP $code on /backup/export" })
+        }
+        conn.inputStream.use { it.readBytes() }
+    }
+
+    suspend fun importBackupZip(zipBytes: ByteArray): BackupRestoreReportItem =
+        withContext(Dispatchers.IO) {
+            val conn = openConnection("POST", "/backup/restore")
+            conn.setRequestProperty("Content-Type", "application/zip")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(zipBytes) }
+            val code = conn.responseCode
+            val text = readResponseText(conn, code)
+            if (code !in 200..299) {
+                throw IllegalStateException(extractErrorMessage(text).ifBlank { "HTTP $code on /backup/restore" })
+            }
+            val o = JSONObject(text)
+            BackupRestoreReportItem(
+                restoredBrain = o.optBoolean("restored_brain", false),
+                restoredUiConfig = o.optBoolean("restored_ui_config", false),
+                restoredState = o.optBoolean("restored_state", false),
+                restoredSettings = o.optBoolean("restored_settings", false),
+                nodesCount = o.optInt("nodes_count", 0),
+                sessionsCount = o.optInt("sessions_count", 0),
+                skillsCount = o.optInt("skills_count", 0),
+            )
+        }
+
+    private fun parseExecutionSteps(arr: JSONArray?): List<ExecutionStepItem> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<ExecutionStepItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                ExecutionStepItem(
+                    index = o.optInt("index", i),
+                    icon = o.optString("icon", "⚙️"),
+                    tool = o.optString("tool", ""),
+                    labelAr = o.optString("label_ar", ""),
+                    detail = o.optString("detail", ""),
+                    status = o.optString("status", "running"),
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun parseScheduledTask(o: JSONObject): ScheduledTaskItem = ScheduledTaskItem(
+        id = o.optString("id", ""),
+        title = o.optString("title", ""),
+        prompt = o.optString("prompt", ""),
+        scheduleKind = o.optString("schedule_kind", "daily"),
+        intervalMinutes = o.optLong("interval_minutes", 1440L),
+        enabled = o.optBoolean("enabled", false),
+        lastRunAt = o.optString("last_run_at").takeIf { it.isNotBlank() && it != "null" },
+        lastResult = o.optString("last_result").takeIf { it.isNotBlank() && it != "null" },
+        lastStatus = o.optString("last_status").takeIf { it.isNotBlank() && it != "null" },
+    )
 
     private fun parseUiConfig(o: JSONObject): UiConfigItem = UiConfigItem(
         themePreset = o.optString("theme_preset", "paper"),

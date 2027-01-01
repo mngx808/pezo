@@ -70,4 +70,24 @@
     <string name="wakelock_release">تحرير قفل منع السكون</string>
     <string name="action_exit">خروج</string>
     <string name="scroll_to_bottom">النزول لأحدث رسالة</string>
+    <string name="attach_sheet_title">إرفاق وسائط وملفات</string>
+    <string name="attach_camera">كاميرا</string>
+    <string name="attach_image">صور</string>
+    <string name="attach_pdf">PDF</string>
+    <string name="attach_code">كود/نص</string>
+    <string name="attach_url">رابط</string>
+    <string name="action_stop_turn">إيقاف فوري</string>
+    <string name="drawer_chats_title">المحادثات</string>
+    <string name="drawer_new_chat">محادثة جديدة +</string>
+    <string name="drawer_search_chats">ابحث في المحادثات…</string>
+    <string name="drawer_archived_chats">المحادثات المؤرشفة</string>
+    <string name="action_rename">إعادة تسمية</string>
+    <string name="context_compress_btn">ضغط السياق</string>
+    <string name="slash_commands_title">أوامر ومهارات سريعة (/)</string>
+    <string name="scheduled_tasks_title">المهام المجدولة</string>
+    <string name="backup_section_title">النسخ الاحتياطي والاستعادة (محلي)</string>
+    <string name="backup_export_btn">تصدير نسخة احتياطية</string>
+    <string name="backup_import_btn">استعادة نسخة</string>
+    <string name="updates_section_title">التحديثات وإصدار التطبيق</string>
+    <string name="updates_check_btn">التحقق من التحديثات</string>
 </resources>
